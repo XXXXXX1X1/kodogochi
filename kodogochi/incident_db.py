@@ -77,5 +77,8 @@ def on_run(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, ev: dict
 
 
 def dirty_ids(c: sqlite3.Connection) -> list[int]:
-    rows = c.execute("SELECT id FROM incident WHERE rev > shown_rev AND suppressed = 0 ORDER BY id").fetchall()
+    """Изменения, которые ещё надо показать. Чаты, куда бот не может писать, ждут: после разблокировки догоним."""
+    rows = c.execute(
+        "SELECT i.id FROM incident i JOIN chat c ON c.chat_id = i.chat_id WHERE i.rev > i.shown_rev"
+        " AND i.suppressed = 0 AND c.status = 'active' AND c.delivery_blocked = 0 ORDER BY i.id").fetchall()
     return [r["id"] for r in rows]

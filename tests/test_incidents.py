@@ -3,7 +3,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
 
 from kodogochi import bot as B
 from kodogochi import engine
@@ -562,3 +562,104 @@ def test_secret_in_commit_subject_never_reaches_chat(client, ctx, gh):
     settle(ctx)
     texts = [only_message(ctx)[1]["caption"], ctx.bot.replies[0]["text"]]
     assert all("abc123SECRET" not in t for t in texts) and "[скрыто]" in texts[0]
+
+
+# ---------- ревью: доставка, повторы, ложные счётчики ----------
+
+def test_blocked_chat_keeps_incident_unshown_until_unblocked(client, ctx, gh, claude):
+    baseline(client)
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET delivery_blocked = 1 WHERE chat_id = ?", (CHAT,))
+    fail(client, gh, 2)
+    settle(ctx)
+    row = ctx.db.one("SELECT rev, shown_rev FROM incident")
+    assert row["shown_rev"] < row["rev"] and not ctx.bot.posted and claude.requests == []
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET delivery_blocked = 0 WHERE chat_id = ?", (CHAT,))
+    settle(ctx)
+    assert only_message(ctx)[1]["avatar"] is not None and claude.requests
+    row = ctx.db.one("SELECT rev, shown_rev FROM incident")
+    assert row["rev"] == row["shown_rev"]
+
+
+def test_forbidden_first_send_does_not_spend_analysis_or_lose_incident(client, ctx, gh, claude):
+    baseline(client)
+    ctx.bot.fail["send_photo"] = TelegramForbiddenError(method=None, message="Forbidden: bot was kicked")
+    fail(client, gh, 2)
+    settle(ctx)
+    row = ctx.db.one("SELECT tg_message_id, analyses, rev, shown_rev FROM incident")
+    assert row["tg_message_id"] is None and row["analyses"] == 0 and row["shown_rev"] < row["rev"]
+    assert claude.requests == [] and ctx.db.one("SELECT delivery_blocked FROM chat")["delivery_blocked"] == 1
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET delivery_blocked = 0 WHERE chat_id = ?", (CHAT,))
+    settle(ctx)
+    assert only_message(ctx)[1]["avatar"] in ("worried", "sad", "sick", "very_sick") and claude.requests
+
+
+def test_flaky_marked_incident_does_not_keep_resolved_card_red(client, ctx, gh, claude):
+    fail(client, gh, 2, workflow_id=1, base=None)
+    fail(client, gh, 3, workflow_id=2, base=None)
+    settle(ctx)
+    other = ctx.db.one("SELECT id FROM incident WHERE workflow_id = 2")["id"]
+    assert ctx.incidents.mark_flaky(other, CHAT) is not None
+    post_event(client, "workflow_run", ci("success", 4, workflow_id=1, head_sha=sha(4)))
+    settle(ctx)
+    mine = next(m["caption"] for m in ctx.bot.posted.values() if "снова зелёный" in m["caption"]
+                or "выздоровел" in m["caption"])
+    assert "красных workflow осталось" not in mine and "выздоровел" in mine
+
+
+def test_fix_details_are_retried_after_github_hiccup(client, ctx, gh, claude):
+    baseline(client)
+    fail(client, gh, 2)
+    settle(ctx)
+    good_commit_for_fix(gh)
+    gh.fail_paths[f"/repos/team/project/commits/{sha(3)}"] = 503
+    post_event(client, "workflow_run", ci("success", 3, head_sha=sha(3), subject="fix: x", author="Боб Б"))
+    settle(ctx)
+    assert ctx.db.one("SELECT fix_resolved FROM incident")["fix_resolved"] == 0 and ctx.bot.replies == []
+    assert "Боб Б" in only_message(ctx)[1]["caption"]
+    gh.fail_paths.clear()
+    ctx.clock.advance(seconds=61)
+    settle(ctx)
+    assert ctx.db.one("SELECT fix_resolved, fix_author FROM incident")["fix_author"] == "bob"
+    assert ctx.bot.replies[0]["text"].startswith("Что изменилось:")
+
+
+def test_fix_details_give_up_after_deadline(client, ctx, gh, claude):
+    baseline(client)
+    fail(client, gh, 2)
+    settle(ctx)
+    gh.fail_paths[f"/repos/team/project/commits/{sha(3)}"] = 503
+    post_event(client, "workflow_run", ci("success", 3, head_sha=sha(3), subject="fix: x", author="Боб Б"))
+    settle(ctx)
+    ctx.clock.advance(hours=2)
+    settle(ctx)
+    assert ctx.db.one("SELECT fix_resolved FROM incident")["fix_resolved"] == 1
+    assert ctx.bot.replies[0]["text"].startswith("Что изменилось: fix: x")
+
+
+def test_failed_reanalysis_keeps_earlier_analysis_and_log(client, ctx, gh, claude):
+    baseline(client)
+    fail(client, gh, 2)
+    settle(ctx)
+    before = ctx.db.one("SELECT analysis, log_tail, job_name, analyses FROM incident")
+    assert before["analysis"] and before["log_tail"]
+    gh.fail_paths["/repos/"] = 503
+    post_event(client, "workflow_run", ci("failure", 2, attempt=2, head_sha=sha(2)))
+    settle(ctx)
+    after = ctx.db.one("SELECT analysis, log_tail, job_name, analyses, analysis_note FROM incident")
+    assert after["analysis"] == before["analysis"] and after["log_tail"] == before["log_tail"]
+    assert after["job_name"] == before["job_name"] and after["analyses"] == before["analyses"]
+    assert after["analysis_note"] is None
+
+
+def test_overall_analysis_deadline_falls_back_to_template_with_log(client, ctx, gh, monkeypatch):
+    monkeypatch.setattr("kodogochi.incidents.ANALYSIS_DEADLINE", 0.05)
+    ctx.analyst.client = FakeClaude("slow")
+    baseline(client)
+    fail(client, gh, 2)
+    settle(ctx)
+    row = ctx.db.one("SELECT analysis, analysis_note, log_tail, analyses FROM incident")
+    assert row["analysis"] is None and row["analysis_note"] == "unavailable" and row["log_tail"]
+    assert row["analyses"] == 1

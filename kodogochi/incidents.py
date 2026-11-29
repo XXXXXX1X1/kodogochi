@@ -19,6 +19,7 @@ from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError, Tele
 
 from . import engine, incident_db, render
 from .clock import iso, parse
+from .analyst import Outcome
 from .context import IncidentContext, collect, commit_from, fit_patches
 from .db import load_pet, migrate_chat
 from .github import GitHubError
@@ -30,6 +31,8 @@ SWEEP_SECONDS = 15.0
 RETRY_AFTER = timedelta(seconds=60)
 MAX_ANALYSES = 3         # разборов на один инцидент: дальше повторные падения только считаются
 COLLECT_TIMEOUT = 30.0
+ANALYSIS_DEADLINE = 45.0  # сбор контекста, очередь к модели и ответ вместе: спека обещает шаблон через 45 секунд
+ENRICH_DEADLINE = timedelta(hours=1)  # дольше не пытаемся узнать автора починки: коммит могли удалить
 NOT_FOUND = ("message to edit not found", "message can't be edited", "MESSAGE_ID_INVALID")
 
 
@@ -86,7 +89,10 @@ class IncidentService:
 
     async def _process(self, iid: int) -> None:
         while (row := self._row(iid)) is not None and row["rev"] > row["shown_rev"]:
-            if not await self._pass(row):
+            done = await self._pass(row)
+            if done is None:
+                return  # чат недоступен: изменение не считается доставленным, вернёмся, когда чат разблокируют
+            if not done:
                 self._failed[iid] = self.ctx.clock.now()
                 return
             with self.ctx.db.tx() as c:
@@ -129,7 +135,7 @@ class IncidentService:
         if row["resolved_at"]:
             minutes = int((parse(row["resolved_at"]) - parse(row["opened_at"])).total_seconds() // 60)
         still_red = self.ctx.db.one("SELECT COUNT(*) n FROM incident WHERE chat_id = ? AND status = 'open'"
-                                    " AND id != ?", chat_id, row["id"])["n"]
+                                    " AND flaky = 0 AND id != ?", chat_id, row["id"])["n"]
         return render.View(
             id=row["id"], pet=chat["name"], health=pet.health, dead=pet.dead,
             repo=f"{repo['owner']}/{repo['name']}", workflow=row["workflow_name"], branch=row["branch"],
@@ -146,40 +152,52 @@ class IncidentService:
 
     # ---------- проход ----------
 
-    async def _pass(self, row: sqlite3.Row) -> bool:
-        """Приводит сообщение к состоянию базы. False: Telegram или GitHub недоступны, повторим позже."""
+    def _skipped(self, chat_id: int) -> bool | None:
+        """Telegram отказал без повтора. Чат закрыт для бота: None, изменение не потеряем; иначе пропускаем его."""
+        chat = self.ctx.db.one("SELECT delivery_blocked FROM chat WHERE chat_id = ?", chat_id)
+        return None if chat is not None and chat["delivery_blocked"] else True
+
+    async def _pass(self, row: sqlite3.Row) -> bool | None:
+        """Приводит сообщение к состоянию базы. True: готово; False: Telegram или GitHub недоступны, повторим
+        позже; None: чат не принимает сообщения, ничего не меняем."""
         ctx = self.ctx
         chat = ctx.db.one("SELECT * FROM chat WHERE chat_id = ?", row["chat_id"])
         repo = ctx.db.one("SELECT * FROM repo WHERE github_repo_id = ?", row["repo_id"])
-        if ctx.bot is None or chat is None or repo is None or chat["status"] != "active" or chat["delivery_blocked"]:
+        if ctx.bot is None or chat is None or repo is None:
             return True
+        if chat["status"] != "active" or chat["delivery_blocked"]:
+            return None
         if row["tg_message_id"] is None:
             if row["status"] == "resolved":
                 return True  # никто не видел падения, нечего «закрывать»
-            if not await self._send_first(row, chat):
+            if await self._send_first(row, chat) == "retry":
                 return False
             row = self._row(row["id"])
+            if row["tg_message_id"] is None:
+                return self._skipped(chat["chat_id"])
         if row["status"] == "open":
             if row["analyzed_key"] != f"{row['run_id']}:{row['run_attempt']}":
                 await self._analyze(row, chat, repo)
                 row = self._row(row["id"])
             if row["status"] == "open":
                 return await self._show(row, chat, repo, render.open_card)
-        await self._enrich_fix(row, chat, repo)
+        enriched = await self._enrich_fix(row, chat, repo)
         row = self._row(row["id"])
-        if not await self._show(row, chat, repo, render.resolved_card):
-            return False
+        shown = await self._show(row, chat, repo, render.resolved_card)
+        if not shown:
+            return shown
+        if not enriched:
+            return False  # автора починки узнаем при повторе, «что изменилось» не шлём без него
         return await self._send_changed(row, chat)
 
-    async def _send_first(self, row: sqlite3.Row, chat: sqlite3.Row) -> bool:
+    async def _send_first(self, row: sqlite3.Row, chat: sqlite3.Row) -> str:
         status, sent = await self._tg(chat["chat_id"], lambda: self.ctx.avatars.send(
             self.ctx.bot, chat["chat_id"], "thinking", render.thinking(chat["name"])))
-        if status != "ok":
-            return status == "skip"
-        self._update(row["id"], tg_message_id=sent[0], has_photo=int(sent[1]), avatar="thinking")
-        return True
+        if status == "ok":
+            self._update(row["id"], tg_message_id=sent[0], has_photo=int(sent[1]), avatar="thinking")
+        return status
 
-    async def _show(self, row: sqlite3.Row, chat: sqlite3.Row, repo: sqlite3.Row, build) -> bool:
+    async def _show(self, row: sqlite3.Row, chat: sqlite3.Row, repo: sqlite3.Row, build) -> bool | None:
         card = build(self._view(row, chat, repo))
         await self._gate(chat["chat_id"])
         status, has_photo = await self._tg(chat["chat_id"], lambda: self.ctx.avatars.edit(
@@ -191,7 +209,8 @@ class IncidentService:
         if status == "ok":  # has_photo пуст, если Telegram ответил «не изменилось»
             self._update(row["id"], has_photo=row["has_photo"] if has_photo is None else int(has_photo),
                          avatar=card.avatar)
-        return status != "retry"
+            return True
+        return self._skipped(chat["chat_id"]) if status == "skip" else False
 
     async def _gate(self, chat_id: int) -> None:
         async with self._gates.setdefault(chat_id, asyncio.Lock()):
@@ -242,24 +261,41 @@ class IncidentService:
             return
         base = incident_db.last_green(ctx.db.conn, repo["github_repo_id"], row["workflow_id"], row["run_number"],
                                       row["run_attempt"])
-        ictx = await self._collect(row, repo, base)
         label = f"{repo['owner']}/{repo['name']}"
-        outcome = await ctx.analyst.analyze(
-            ictx, repo=label, workflow=row["workflow_name"], branch=row["branch"], head_sha=row["head_sha"],
-            attempts=row["attempts"], allowed=chat["llm_mode"] == "full")
+        collected: list[IncidentContext] = []
+
+        async def work() -> Outcome:
+            collected.append(await self._collect(row, repo, base))
+            return await ctx.analyst.analyze(
+                collected[0], repo=label, workflow=row["workflow_name"], branch=row["branch"],
+                head_sha=row["head_sha"], attempts=row["attempts"], allowed=chat["llm_mode"] == "full")
+
+        try:
+            outcome = await asyncio.wait_for(work(), ANALYSIS_DEADLINE)
+        except asyncio.TimeoutError:
+            log.warning("incident %s: analysis deadline", row["id"])
+            outcome = Outcome(None, "unavailable")
+        ictx = collected[0] if collected else IncidentContext(notes=["context: timeout"])
         analysis = outcome.analysis
         culprit = next((c for c in ictx.commits if analysis and c.sha == analysis.culprit_sha), None)
         facts = {"error_line": ictx.error_line, "location": (analysis.where if analysis else None) or ictx.location,
-                 "log_available": ictx.log_available, "base_sha": ictx.base_sha,
+                 "log_available": ictx.log_available, "base_sha": ictx.base_sha, "head_sha": row["head_sha"],
                  "recent": [{"sha": c.sha, "author": c.author, "subject": c.subject, "url": c.url}
                             for c in ictx.commits[-3:]]}
-        self._update(
-            row["id"], job_name=ictx.job_name, failed_step=ictx.failed_step, category=analysis and analysis.category,
-            analysis=analysis.model_dump_json() if analysis else None, analysis_note=outcome.note,
-            analyzed_key=key, analyses=row["analyses"] + 1, facts=json.dumps(facts, ensure_ascii=False),
-            log_tail=ictx.log if ictx.log_available else None,
-            culprit_sha=culprit.sha if culprit else None, culprit_author=culprit.author if culprit else None,
-            culprit_subject=culprit.subject if culprit else None)
+        fields = {
+            "job_name": ictx.job_name, "failed_step": ictx.failed_step, "category": analysis and analysis.category,
+            "analysis": analysis.model_dump_json() if analysis else None, "analysis_note": outcome.note,
+            "log_tail": ictx.log if ictx.log_available else None,
+            "culprit_sha": culprit.sha if culprit else None, "culprit_author": culprit.author if culprit else None,
+            "culprit_subject": culprit.subject if culprit else None}
+        previous = json.loads(row["facts"] or "{}")
+        if analysis is None and row["analysis"] and previous.get("head_sha") == row["head_sha"]:
+            # Повторный запуск того же коммита не дал разбора (лимит, сбой GitHub): хорошее не затираем.
+            fields = {k: v for k, v in fields.items() if v is not None and k != "analysis_note"}
+            facts = previous
+        tried = analysis is not None or outcome.note in ("unavailable", "rejected")
+        self._update(row["id"], analyzed_key=key, analyses=row["analyses"] + int(tried),
+                     facts=json.dumps(facts, ensure_ascii=False), **fields)
 
     async def _collect(self, row: sqlite3.Row, repo: sqlite3.Row, base: str | None) -> IncidentContext:
         app = self.ctx.main_app
@@ -277,11 +313,12 @@ class IncidentService:
 
     # ---------- починка ----------
 
-    async def _enrich_fix(self, row: sqlite3.Row, chat: sqlite3.Row, repo: sqlite3.Row) -> None:
-        """Автор и дифф коммита, после которого стало зелёно, и фраза «что изменилось»."""
+    async def _enrich_fix(self, row: sqlite3.Row, chat: sqlite3.Row, repo: sqlite3.Row) -> bool:
+        """Автор и дифф коммита, после которого стало зелёно, и фраза «что изменилось». False: GitHub не ответил,
+        повторим; через ENRICH_DEADLINE после закрытия сдаёмся и остаёмся с тем, что пришло в вебхуке."""
         if row["fix_resolved"] or row["fix_rerun"]:
-            return
-        fields: dict = {"fix_resolved": 1}
+            return True
+        fields: dict = {}
         app = self.ctx.main_app
         try:
             if app is None:
@@ -295,9 +332,14 @@ class IncidentService:
                 commit.subject, IncidentContext(commits=[commit]), allowed=chat["llm_mode"] == "full")
         except (GitHubError, httpx.HTTPError) as exc:
             log.warning("incident %s: fix commit unavailable (%s)", row["id"], type(exc).__name__)
-        self._update(row["id"], **fields)
+            gone = isinstance(exc, GitHubError) and exc.status in (404, 410, 422)  # коммита больше нет
+            if not gone and self.ctx.clock.now() - parse(row["resolved_at"]) < ENRICH_DEADLINE:
+                return False
+            fields = {}
+        self._update(row["id"], fix_resolved=1, **fields)
+        return True
 
-    async def _send_changed(self, row: sqlite3.Row, chat: sqlite3.Row) -> bool:
+    async def _send_changed(self, row: sqlite3.Row, chat: sqlite3.Row) -> bool | None:
         if row["fix_rerun"] or row["changed_sent"]:
             return True
         text = row["changed_text"] or row["fix_subject"]
@@ -307,9 +349,12 @@ class IncidentService:
         message = render.changed_reply(text, from_commit=not row["changed_text"])
         status, _ = await self._tg(chat["chat_id"], lambda: self.ctx.bot.send_message(
             chat["chat_id"], message, reply_to_message_id=row["tg_message_id"]))
-        if status != "retry":
-            self._update(row["id"], changed_sent=1)
-        return status != "retry"
+        if status == "retry":
+            return False
+        if status == "skip" and (blocked := self._skipped(chat["chat_id"])) is None:
+            return blocked
+        self._update(row["id"], changed_sent=1)
+        return True
 
     # ---------- кнопки ----------
 
