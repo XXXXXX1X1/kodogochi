@@ -109,7 +109,8 @@ def normalize(event: str, p: dict, now: datetime) -> dict | None:
             return {"type": "pr", "action": p["action"], "number": _int(pr["number"]),
                     "author": _login(pr["user"]) or "unknown", "draft": bool(pr.get("draft", False)),
                     "title": _title(pr), "created_at": parse_ts(pr["created_at"]),
-                    "merged": bool(pr.get("merged", False)), "merger": _login(pr.get("merged_by"))}
+                    "merged": bool(pr.get("merged", False)), "merger": _login(pr.get("merged_by")),
+                    "body": str(pr.get("body") or "")[:2000]}
         if event == "pull_request_review":
             if p.get("action") != "submitted":
                 return None
@@ -125,7 +126,7 @@ def normalize(event: str, p: dict, now: datetime) -> dict | None:
     return None
 
 
-PRIVATE_FIELDS = {"commit_subject", "commit_author", "title"}
+PRIVATE_FIELDS = {"commit_subject", "commit_author", "title", "body"}
 
 
 def minimal(ev: dict) -> str:

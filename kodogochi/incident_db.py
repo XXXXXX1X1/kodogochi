@@ -13,6 +13,7 @@ from .clock import iso
 from .context import redact
 
 DAILY_CAP = 20  # сообщений об инцидентах в сутки на чат
+DEMO_DAILY_CAP = 40  # демо-чат: поломок до 40 в сутки
 RUNS_KEPT = 20
 
 
@@ -63,7 +64,8 @@ def on_run(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, ev: dict
         return row["id"]
     run = (ev["run_id"], ev["run_number"], ev["run_attempt"], ev["run_url"], ev["head_sha"])
     if row is None:
-        suppressed = count_today(c, chat["chat_id"], chat["tz"], now) >= DAILY_CAP
+        cap = DEMO_DAILY_CAP if chat["demo"] else DAILY_CAP
+        suppressed = count_today(c, chat["chat_id"], chat["tz"], now) >= cap
         cur = c.execute(
             "INSERT INTO incident (chat_id, repo_id, workflow_id, workflow_name, branch, status, opened_at,"
             " run_id, run_number, run_attempt, run_url, head_sha, suppressed)"

@@ -12,7 +12,7 @@ from kodogochi import bot as B
 from kodogochi import demo
 from kodogochi.clock import iso
 from kodogochi.ghapp import save_creds
-from kodogochi.sim import MAX_BREAKS_PER_DAY, Refused
+from kodogochi.sim import BREAK_GAP, MAX_ACTIONS_PER_DAY, MAX_BREAKS_PER_DAY, Refused
 from kodogochi.sim_scenarios import PERSONAS, load
 
 from .conftest import ADMIN_KEY, PEM, make_chat, repo_info, sha
@@ -208,8 +208,8 @@ def test_green_tick_breaks_only_with_probability_and_after_gap(ctx, gh, sim):
     assert len(gh.writes) == 1
 
 
-def test_no_new_break_within_an_hour_of_the_last_one(ctx, gh, sim):
-    sim.update(DEMO, last_break_at=iso(ctx.clock.now() - timedelta(minutes=59)))
+def test_no_new_break_within_half_an_hour_of_the_last_one(ctx, gh, sim):
+    sim.update(DEMO, last_break_at=iso(ctx.clock.now() - timedelta(minutes=29)))
     sim.rng = Rng()  # разыгрывать поломку рано: первая же выпавшая монета ушла бы на безобидную правку
     assert tick(ctx) is None and gh.writes == []
     ctx.clock.advance(minutes=2)
@@ -217,8 +217,13 @@ def test_no_new_break_within_an_hour_of_the_last_one(ctx, gh, sim):
     assert tick(ctx) == "break"
 
 
+def test_denser_feed_constants():
+    assert BREAK_GAP == timedelta(minutes=30) and MAX_BREAKS_PER_DAY == 40
+    assert MAX_ACTIONS_PER_DAY >= 2 * MAX_BREAKS_PER_DAY  # каждая поломка требует и починки
+
+
 def test_break_limit_per_day(ctx, gh, sim):
-    sim.update(DEMO, day="2026-11-23", breaks=20)
+    sim.update(DEMO, day="2026-11-23", breaks=MAX_BREAKS_PER_DAY)
     sim.rng = Rng()
     assert tick(ctx) is None and gh.writes == []
     ctx.clock.advance(days=1)  # новые местные сутки обнуляют счётчики
@@ -327,7 +332,7 @@ def test_success_resets_the_error_streak(ctx, gh, sim):
 
 
 def test_daily_action_limit(ctx, gh, sim):
-    sim.update(DEMO, day="2026-11-23", actions=60)
+    sim.update(DEMO, day="2026-11-23", actions=MAX_ACTIONS_PER_DAY)
     sim.rng = Rng(0.0)
     assert tick(ctx) is None and gh.writes == []
     with pytest.raises(Refused, match="лимит"):

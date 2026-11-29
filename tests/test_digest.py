@@ -190,7 +190,7 @@ def test_one_chat_cannot_spend_more_than_its_share_of_daily_budget(ctx):
 
 
 def test_questions_and_digests_cannot_drain_pool_reserved_for_incident_analysis(ctx):
-    usage = type("U", (), {"input_tokens": 0, "output_tokens": 110_000})()  # 2.2 доллара: больше 40% от 5
+    usage = type("U", (), {"input_tokens": 0, "output_tokens": 210_000})()  # 4.2 доллара: больше 40% от 10
     ctx.budget.record("qa", usage)
     assert ctx.budget.exhausted("qa") and ctx.budget.exhausted("digest")
     assert not ctx.budget.exhausted("analysis") and not ctx.budget.exhausted("changed")

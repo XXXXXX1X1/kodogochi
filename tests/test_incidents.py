@@ -720,3 +720,24 @@ def test_open_incident_message_is_closed_before_installation_is_removed(client, 
     caption = ctx.bot.posted[mid]["caption"]
     assert "больше не следит" in caption and ctx.bot.posted[mid]["markup"] is None
     assert ctx.db.one("SELECT COUNT(*) n FROM incident")["n"] == 0
+
+
+def test_demo_chat_has_a_higher_daily_incident_cap(client, ctx):
+    from kodogochi import incident_db
+    assert (incident_db.DAILY_CAP, incident_db.DEMO_DAILY_CAP) == (20, 40)
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET demo = 1 WHERE chat_id = ?", (CHAT,))
+    chat = ctx.db.one("SELECT * FROM chat WHERE chat_id = ?", CHAT)
+    repo = ctx.db.one("SELECT * FROM repo WHERE chat_id = ?", CHAT)
+
+    def fail(c, n):
+        ev = {"workflow_id": 2000 + n, "workflow_name": "x", "branch": "main", "run_id": n, "run_number": 1,
+              "run_attempt": 1, "run_url": None, "head_sha": "a"}
+        return incident_db.on_run(c, chat, repo, ev, red=True, revived=False, now=ctx.clock.now())
+
+    with ctx.db.tx() as c:
+        for n in range(40):
+            fail(c, n)
+        assert c.execute("SELECT COUNT(*) FROM incident WHERE suppressed = 1").fetchone()[0] == 0
+        fail(c, 40)
+        assert c.execute("SELECT COUNT(*) FROM incident WHERE suppressed = 1").fetchone()[0] == 1

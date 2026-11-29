@@ -221,7 +221,7 @@ def test_only_one_cli_process_at_a_time(ctx, fake):
 
 
 def test_cli_usage_counts_towards_daily_cap(ctx, fake):
-    fake(envelope("Фраза про коммит", cost=6.0))
+    fake(envelope("Фраза про коммит", cost=11.0))
     asyncio.run(ctx.analyst.summarize_fix("fix", make_ctx(), allowed=True))
     assert ctx.analyst.blocked(True) == "budget"
 

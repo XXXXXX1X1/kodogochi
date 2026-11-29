@@ -6,11 +6,24 @@ sim/check_scenarios.py, здесь ими пользуется симулято�
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 PERSONAS = {"Аня Смирнова": "anya@demo.kodogochi", "Петя Волков": "petya@demo.kodogochi",
             "Вика Лебедева": "vika@demo.kodogochi"}
+FEMALE = frozenset({"Аня Смирнова", "Вика Лебедева"})  # для родов в шаблонных сообщениях
+AUTHOR_RE = re.compile(r"Автор: ([^,\n]+), вымышленный персонаж демо-команды\.")
+
+
+def author_line(persona: str) -> str:
+    return f"Автор: {persona}, вымышленный персонаж демо-команды."
+
+
+def persona_of(pr_body: str) -> str | None:
+    """Персонаж из тела PR симулятора; у PR настоящих команд такой строки нет."""
+    m = AUTHOR_RE.search(pr_body)
+    return m.group(1) if m and m.group(1) in PERSONAS else None
 
 
 @dataclass(frozen=True)

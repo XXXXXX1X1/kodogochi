@@ -14,6 +14,7 @@ from . import incident_db
 from . import rules as R
 from .clock import iso, parse
 from .render import duration
+from .sim_scenarios import persona_of
 from .db import (load_chat_flows, load_flow, load_open_prs, load_pet, load_pr, save_flow, save_pet,
                  save_pr)
 
@@ -29,6 +30,7 @@ def label(kind: str, facts: dict, private: bool) -> str:
         "died": f"Питомец умер: красная сборка {duration(facts.get('red_minutes', 5 * 1440))}",
         "revived": "Питомец воскрес: сборку починили",
         "pr_overdue": f"{pr} долго ждёт ревью",
+        "pr_opened": f"{pr} открыт, ждёт ревью",
         "pr_reviewed": f"{pr} получил ревью",
         "pr_merged": f"{pr} принят",
         "friday_push": "Правка в основную ветку в пятницу вечером",
@@ -132,6 +134,10 @@ def process_event(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, e
             effects = R.apply_pr_closed(pet, pr, ev["merged"], ev["merger"], now, rules)
         else:
             R.pr_open_event(pr, ev["action"], ev["draft"], now)
+            persona = persona_of(ev["body"]) if chat["demo"] and ev["action"] == "opened" and not ev["draft"] else None
+            if persona:  # PR настоящих команд молчат: объявляем только PR симулятора
+                effects = [R.Effect("pr_opened", f"pr_opened:{repo_id}:{ev['number']}",
+                                    facts={"pr_number": ev["number"], "persona": persona})]
         save_pr(c, chat_id, pr, now)
 
     elif kind == "review":

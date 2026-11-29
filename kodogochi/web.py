@@ -26,7 +26,7 @@ WINDOW = timedelta(days=14)
 MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
 VIEW_TITLE = {"ok": "бодр", "sad": "грустит", "sick": "болеет", "sleeping": "спит", "dead": "умер"}
 KIND_ICON = {"ci_failed": "🤒", "ci_fixed": "💊", "died": "🪦", "revived": "✨", "pr_overdue": "😔",
-             "pr_reviewed": "👀", "pr_merged": "🎉", "friday_push": "😱", "fell_asleep": "😴",
+             "pr_opened": "📝", "pr_reviewed": "👀", "pr_merged": "🎉", "friday_push": "😱", "fell_asleep": "😴",
              "woke": "☀️", "connected": "🔌"}
 GALLERY = [
     ("happy", "Всё зелёное", "Сборка проходит, PR проверяют"),

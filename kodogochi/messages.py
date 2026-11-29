@@ -8,10 +8,11 @@ from __future__ import annotations
 from typing import Callable
 
 from .render import CAPTION_LIMIT, E, duration, shorten
+from .sim_scenarios import FEMALE
 
 # Картинка по самому важному событию в пачке: порядок = приоритет.
 AVATAR = {"died": "dead", "friday_push": "panic", "pr_overdue": "sad", "pr_reviewed": "proud",
-          "pr_merged": "proud", "fell_asleep": "sleeping"}
+          "pr_merged": "proud", "fell_asleep": "sleeping", "pr_opened": "thinking"}
 Who = Callable[[str], str]  # логин -> готовый HTML (упоминание или имя)
 
 
@@ -36,6 +37,9 @@ def line(kind: str, f: dict, pet: str, who: Who, memorial_url: str) -> str:
         owner = f" Автор: {author}." if author else ""
         return (f"😔 <b>{name} грустит</b>: {_pr(f)} ждёт ревью уже {_wait(f)}.{owner} "
                 "Посмотрите, пожалуйста, кому-нибудь из команды!")
+    if kind == "pr_opened":
+        verb = "открыла" if f["persona"] in FEMALE else "открыл"
+        return f"👀 <b>{name}</b>: {E(f['persona'])} {verb} {_pr(f)}, жду ревью."
     if kind == "pr_reviewed":
         by = f" Ревью сделал {person}." if person else ""
         waited = f" Ждал {_wait(f)}." if _wait(f) else ""

@@ -121,3 +121,38 @@ def test_oversized_pending_events_are_all_delivered_in_several_messages(ctx):
     assert all(f"PR #{n}</a>" in sent for n in range(1, 8))
     assert ctx.db.one("SELECT COUNT(*) n FROM notification WHERE status = 'sent'")["n"] == 7
 
+
+
+def make_demo(ctx):
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET demo = 1 WHERE chat_id = ?", (CHAT,))
+
+
+def open_sim_pr(client, persona, number=9):
+    event = pr_event("opened", number=number, author="kodogochi-demo-bot[bot]")
+    event["pull_request"]["title"] = "Страница профиля"
+    event["pull_request"]["body"] = f"Добавляет страницу.\n\nАвтор: {persona}, вымышленный персонаж демо-команды."
+    post_event(client, "pull_request", event)
+    deliver(ctx_of(client))
+
+
+def ctx_of(client):
+    return client.app.state.ctx
+
+
+def test_demo_pr_opening_is_announced_with_gender(client, ctx):
+    make_demo(ctx)
+    for number, persona, verb in ((9, "Аня Смирнова", "открыла"), (10, "Вика Лебедева", "открыла"),
+                                  (11, "Петя Волков", "открыл")):
+        open_sim_pr(client, persona, number)
+        _, text = ctx.sender.sent[-1]
+        assert f"{persona} {verb} " in text and f"PR #{number}</a> «Страница профиля»" in text
+        assert text.endswith(", жду ревью.")
+    assert ctx.sender.avatars == ["thinking"] * 3
+
+
+def test_pr_opening_is_silent_in_normal_chats_and_for_real_authors(client, ctx):
+    open_sim_pr(client, "Аня Смирнова")  # чат не демо
+    make_demo(ctx)
+    open_pr(client, number=12)           # PR настоящей команды: в теле нет строки симулятора
+    assert ctx.sender.sent == []

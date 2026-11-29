@@ -22,18 +22,18 @@ from aiogram.exceptions import TelegramAPIError
 
 from .clock import iso, parse
 from .github import GitHub, GitHubError, RateLimited
-from .sim_scenarios import PERSONAS, Edit, Library
+from .sim_scenarios import PERSONAS, Edit, Library, author_line
 
 log = logging.getLogger("kodogochi.sim")
 
-BREAK_GAP = timedelta(minutes=60)      # между поломками: 20 в сутки ложатся на все 24 часа, без пустой ночи
+BREAK_GAP = timedelta(minutes=30)      # между поломками: 40 в сутки, лента демо-группы живая и ночью
 FIX_AFTER = timedelta(minutes=10)      # с этого момента чиним с вероятностью FIX_P
 FORCE_FIX_AFTER = timedelta(minutes=25)  # тики идут раз в 10 минут: починка не позже ~31-й минуты, раньше смерти на 35-й
 FORGOTTEN_P = 1 / 6                    # поломку «забыли»: демо-питомец успевает умереть
 FORGOTTEN_FIX_AFTER = timedelta(minutes=45)  # смерть демо-питомца наступает через 35 минут красной сборки
 BREAK_P, FIX_P, CHORE_P = 0.8, 0.5, 0.5
-MAX_BREAKS_PER_DAY = 20
-MAX_ACTIONS_PER_DAY = 60
+MAX_BREAKS_PER_DAY = 40
+MAX_ACTIONS_PER_DAY = 150               # 40 поломок и 40 починок плюс PR и мелочи за сутки
 PR_EVERY_TICKS = 6
 PR_MERGE_LAG = timedelta(minutes=20)   # после порога ревью: питомец успевает загрустить до слияния
 MAX_ERRORS = 3
@@ -211,7 +211,7 @@ class Sim:
             c.execute("INSERT INTO sim_branch (chat_id, name, created_at) VALUES (?, ?, ?)",
                       (row["chat_id"], branch, iso(now)))
         await repo.append(spec.path, spec.append, branch, spec.title, spec.author)
-        body = f"{spec.body}\n\nАвтор: {spec.author}, вымышленный персонаж демо-команды."
+        body = f"{spec.body}\n\n{author_line(spec.author)}"
         number = await repo.open_pr(branch, spec.title, body)
         self.update(row["chat_id"], pr_number=number, pr_branch=branch, pr_path=spec.path,
                     pr_opened_at=iso(now), ticks_since_pr=0)

@@ -142,7 +142,7 @@ def test_usage_is_accounted_and_budget_cap_switches_to_templates(ctx):
 
 
 def test_budget_resets_next_day(ctx):
-    ctx.budget.record("analysis", type("U", (), {"input_tokens": 2_000_000, "output_tokens": 0})())
+    ctx.budget.record("analysis", type("U", (), {"input_tokens": 3_000_000, "output_tokens": 0})())
     assert ctx.budget.exhausted()
     ctx.clock.advance(days=1)
     assert not ctx.budget.exhausted()
