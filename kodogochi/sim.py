@@ -177,8 +177,8 @@ class Sim:
         sha = await repo.commit_edits(scenario.edits, False, scenario.message_break, scenario.author_break)
         self.update(row["chat_id"], phase="broken", scenario_id=scenario.id, broken_at=iso(now),
                     last_break_at=iso(now), scenario_cursor=row["scenario_cursor"] + 1, breaks=row["breaks"] + 1)
-        return (f"Готово: {html.escape(scenario.author_break)} закоммитил «{html.escape(scenario.message_break)}» "
-                f"({sha[:7]}). Сборка покраснеет через минуту-две, разбор придёт сюда.")
+        return (f"Готово: коммит от {html.escape(scenario.author_break)}: «{html.escape(scenario.message_break)}» "
+                f"({sha[:7]}). Сборка покраснеет через пару минут, разбор придёт сюда.")
 
     async def _fix(self, row: sqlite3.Row, now: datetime) -> str:
         scenario = next((s for s in self.lib.scenarios if s.id == row["scenario_id"]), None)
@@ -187,8 +187,8 @@ class Sim:
         repo = await self._repo(row)
         sha = await repo.commit_edits(scenario.edits, True, scenario.message_fix, scenario.author_fix)
         self.update(row["chat_id"], phase="green", scenario_id=None, broken_at=None)
-        return (f"Готово: {html.escape(scenario.author_fix)} починил, «{html.escape(scenario.message_fix)}» "
-                f"({sha[:7]}). Через минуту-две я обновлю сообщение о поломке.")
+        return (f"Готово: коммит-починка от {html.escape(scenario.author_fix)}: «{html.escape(scenario.message_fix)}» "
+                f"({sha[:7]}). Через пару минут я обновлю сообщение о поломке.")
 
     async def _chore(self, row: sqlite3.Row, now: datetime) -> str:
         options = [c for c in self.lib.chores if c.path != row["pr_path"]]  # тот же файл в PR дал бы конфликт
@@ -336,11 +336,14 @@ class Sim:
                 raise Refused("Сборка уже сломана. Нажмите «Починить» или напишите /fix.")
             if name == "fix" and row["phase"] != "broken":
                 raise Refused("Чинить нечего, сборка зелёная. Сломать: кнопка «Сломать сборку» или /break.")
+            if name == "break" and row["breaks"] >= MAX_BREAKS_PER_DAY:  # паузу BREAK_GAP держит только тик
+                raise Refused("На сегодня лимит поломок исчерпан, завтра можно снова.")
             if row["last_cmd_at"] and now - parse(row["last_cmd_at"]) < CMD_COOLDOWN:
                 wait = CMD_COOLDOWN - (now - parse(row["last_cmd_at"]))
-                raise Refused(f"Недавно уже было действие. Подождите ещё {math.ceil(wait.total_seconds() / 60)} мин.")
-            row = self.update(chat_id, last_cmd_at=iso(now))
+                raise Refused("Кнопки отдыхают: после «Сломать» и «Починить» общая пауза 5 минут. "
+                              f"Подождите ещё {math.ceil(wait.total_seconds() / 60)} мин.")
             text = await self._run(row, name, now)
             if text is None:
                 raise Refused("GitHub сейчас не принял коммит. Попробуйте через несколько минут.")
+            self.update(chat_id, last_cmd_at=iso(now))  # пауза только после удавшегося действия
             return text

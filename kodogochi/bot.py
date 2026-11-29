@@ -59,6 +59,7 @@ HELP = """<b>Кодогочи</b>: слежу за сборками и PR в Git
 /digest — итоги за сутки прямо сейчас (утром они приходят сами)
 /connect — подключить репозитории GitHub
 /deep on или /deep off — разбор с ИИ (для приватных репозиториев выключен по умолчанию)
+/unme логин — освободить логин GitHub, если его привязал не тот человек
 /name имя — назвать питомца
 /tz пояс — часовой пояс чата, например /tz Asia/Novosibirsk
 /demo код — сделать чат демо-чатом с симулятором (код показывает страница /admin)
@@ -425,9 +426,26 @@ async def group_me(message: Message, command: CommandObject, ctx):
         return
     await message.reply(
         f"Запомнил: {html.escape(login)} — это {html.escape(alias)}. Теперь питомец будет звать вас по имени.\n"
-        "Показывать ваше имя на публичной странице в списке «Кто лечил»?",
+        "Показывать ваше имя на публичной странице в списке «Кто чинил»?",
         reply_markup=kb([InlineKeyboardButton(text="Показать на странице", callback_data=f"optin:{user.id}:1"),
                          InlineKeyboardButton(text="Скрыть", callback_data=f"optin:{user.id}:0")]))
+
+
+@router.message(Command("unme"), F.chat.type.in_(GROUPS))
+async def group_unme(message: Message, command: CommandObject, ctx):
+    """Логин мог занять не тот человек: администратор освобождает его, владелец потом привязывает сам."""
+    if not await is_admin(message, message.chat.id, message.from_user.id):
+        await message.reply("Освободить логин может только администратор группы.")
+        return
+    login = (command.args or "").strip().lstrip("@").lower()
+    if not LOGIN_RE.match(login):
+        await message.reply("Напишите логин GitHub, который надо освободить: /unme octocat")
+        return
+    with ctx.db.tx() as c:
+        freed = c.execute("DELETE FROM member WHERE chat_id = ? AND github_login_norm = ?",
+                          (message.chat.id, login)).rowcount
+    await message.reply(f"Логин {html.escape(login)} свободен, его можно снова привязать через /me." if freed
+                        else f"Логин {html.escape(login)} в этом чате никто не привязывал.")
 
 
 @router.callback_query(F.data.startswith("optin:"))

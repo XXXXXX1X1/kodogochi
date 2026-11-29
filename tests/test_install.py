@@ -311,3 +311,31 @@ def test_pet_card_without_repos_points_to_connect(ctx):
     make_chat(ctx, chat_id=-7, installation_id=905, repo_id=1, bound=False)
     assert "/connect" in B.pet_card(ctx, -7)[0]
     assert "Слежу за: team/project" in B.pet_card(ctx, CHAT)[0]
+
+
+# ---------- /me и /unme ----------
+
+def me(ctx, login, user_id, chat_id=CHAT):
+    msg = Msg(ctx, chat_id, user_id)
+    asyncio.run(B.group_me(msg, SimpleNamespace(args=login), ctx))
+    return msg.replies[0][0]
+
+
+def unme(ctx, login, user_id):
+    msg = Msg(ctx, CHAT, user_id)
+    asyncio.run(B.group_unme(msg, SimpleNamespace(args=login), ctx))
+    return msg.replies[0][0]
+
+
+def test_squatted_login_can_be_released_by_admin_and_reclaimed(ctx):
+    assert "Запомнил" in me(ctx, "maintainer", user_id=50)
+    assert "уже привязал" in me(ctx, "maintainer", user_id=51)
+    assert "только администратор" in unme(ctx, "maintainer", user_id=51)
+    assert "свободен" in unme(ctx, "@Maintainer", user_id=7)
+    answer = me(ctx, "maintainer", user_id=51)
+    assert "Запомнил" in answer and "«Кто чинил»" in answer
+
+
+def test_unme_of_unknown_login_and_bad_input(ctx):
+    assert "никто не привязывал" in unme(ctx, "nobody", user_id=7)
+    assert "Напишите логин" in unme(ctx, "", user_id=7)

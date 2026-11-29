@@ -53,6 +53,7 @@ ADMIN_COMMANDS = GROUP_COMMANDS + [
     BotCommand(command="digest", description="Итоги за сутки"),
     BotCommand(command="connect", description="Подключить GitHub"),
     BotCommand(command="deep", description="Разбор с ИИ: /deep on или off"),
+    BotCommand(command="unme", description="Освободить чужой логин: /unme логин"),
     BotCommand(command="name", description="Назвать питомца"),
     BotCommand(command="tz", description="Часовой пояс чата"),
     BotCommand(command="disable", description="Отключить питомца")]

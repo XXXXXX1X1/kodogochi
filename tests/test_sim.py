@@ -12,7 +12,7 @@ from kodogochi import bot as B
 from kodogochi import demo
 from kodogochi.clock import iso
 from kodogochi.ghapp import save_creds
-from kodogochi.sim import Refused
+from kodogochi.sim import MAX_BREAKS_PER_DAY, Refused
 from kodogochi.sim_scenarios import PERSONAS, load
 
 from .conftest import ADMIN_KEY, PEM, make_chat, repo_info, sha
@@ -147,14 +147,37 @@ def test_manual_state_gates_and_cooldown(ctx, gh, sim):
     with pytest.raises(Refused, match="Подождите ещё 1 мин"):
         manual(ctx, "fix")
     ctx.clock.advance(minutes=1)
-    assert "починил" in manual(ctx, "fix")
+    assert "коммит-починка" in manual(ctx, "fix")
     assert len(gh.writes) == 2  # отказы ничего не писали в репозиторий
+
+
+def test_failed_github_commit_does_not_lock_the_buttons(ctx, gh, sim):
+    gh.fail_paths["/repos/team/kodogochi-demo/contents"] = 500
+    with pytest.raises(Refused, match="не принял"):
+        manual(ctx, "break")
+    assert state(ctx)["last_cmd_at"] is None
+    gh.fail_paths.clear()
+    assert "Сборка покраснеет" in manual(ctx, "break")  # сразу, без пятиминутной паузы
+
+
+def test_cooldown_message_explains_the_pause(ctx, gh, sim):
+    manual(ctx, "break")
+    with pytest.raises(Refused, match="Кнопки отдыхают.*пауза 5 минут"):
+        manual(ctx, "fix")
+
+
+def test_manual_break_respects_daily_limit(ctx, gh, sim):
+    sim._rolled(sim.row(DEMO), ctx.clock.now())  # день открыт: счётчики не обнулятся при проверке
+    sim.update(DEMO, breaks=MAX_BREAKS_PER_DAY)
+    with pytest.raises(Refused, match="лимит поломок"):
+        manual(ctx, "break")
+    assert gh.writes == []
 
 
 def test_refused_attempt_does_not_start_cooldown(ctx, sim):
     with pytest.raises(Refused):
         manual(ctx, "fix")
-    assert "закоммитил" in manual(ctx, "break")
+    assert "Сборка покраснеет" in manual(ctx, "break")
 
 
 def test_manual_in_a_chat_without_simulator(ctx, sim):
@@ -496,7 +519,7 @@ class Cb:
 def test_buttons_run_the_same_rules_as_commands(ctx, gh, sim):
     cb = Cb(ctx, "sim:break")
     run(B.sim_button(cb, ctx))
-    assert "закоммитил" in cb.answers[0][0] and cb.answers[0][1] is False and state(ctx)["phase"] == "broken"
+    assert "Сборка покраснеет" in cb.answers[0][0] and cb.answers[0][1] is False and state(ctx)["phase"] == "broken"
     again = Cb(ctx, "sim:fix")
     run(B.sim_button(again, ctx))
     assert "Подождите" in again.answers[0][0] and again.answers[0][1] is True  # пауза общая для кнопок и команд
@@ -506,7 +529,7 @@ def test_buttons_run_the_same_rules_as_commands(ctx, gh, sim):
 def test_break_and_fix_commands_reply_in_chat(ctx, gh, sim):
     msg = Msg(ctx, DEMO)
     run(B.group_break(msg, ctx))
-    assert "закоммитил" in msg.replies[0][0]
+    assert "Сборка покраснеет" in msg.replies[0][0]
     other = Msg(ctx, -1001)
     run(B.group_fix(other, ctx))
     assert "только в демо-чате" in other.replies[0][0]
