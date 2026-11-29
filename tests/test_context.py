@@ -187,3 +187,11 @@ def test_download_raises_on_error():
     with pytest.raises(GitHubError) as err:
         run(api.download("/x", "t"))
     assert err.value.status == 404
+
+
+def test_post_job_cleanup_after_error_is_not_part_of_failed_step():
+    raw = "\n".join(["##[group]Run pytest", "E   AssertionError: assert 1 == 2", "##[error]Process completed with exit code 1.",
+                     "Post job cleanup.", "[command]/usr/bin/git version", "git version 2.56.1"])
+    log = X.prepare_log(raw)
+    assert log.endswith("##[error]Process completed with exit code 1.")
+    assert "Post job cleanup" not in log and "git version" not in log

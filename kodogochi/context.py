@@ -80,14 +80,15 @@ def clean_lines(raw: str) -> list[str]:
 
 
 def failed_block(lines: list[str]) -> list[str]:
-    """Блок упавшего шага: от ближайшего ##[group] перед первой ##[error] до следующего ##[group]."""
+    """Блок упавшего шага: от ближайшего ##[group] перед первой ##[error] до самой ошибки включительно.
+
+    После ##[error] идут уже чужие шаги и «Post job cleanup» — для разбора это шум."""
     err = next((i for i, line in enumerate(lines) if line.startswith("##[error]")), None)
     if err is None:
         return lines
     starts = [i for i, line in enumerate(lines) if line.startswith("##[group]")]
     begin = max((i for i in starts if i <= err), default=0)
-    end = min((i for i in starts if i > err), default=len(lines))
-    return lines[begin:end]
+    return lines[begin:err + 1]
 
 
 def trim_block(block: list[str]) -> str:
