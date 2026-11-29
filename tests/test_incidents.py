@@ -10,7 +10,7 @@ from kodogochi import engine
 from kodogochi.db import load_pet
 from kodogochi.incidents import IncidentService
 
-from .conftest import CHAT, ci, post_event, sha
+from .conftest import CHAT, INSTALLATION, ci, post_event, sha
 from .support import GOOD, FakeClaude, api_error, claude_script, commit_json, register_failure
 
 FIX_AUTHOR = "bob"
@@ -663,3 +663,15 @@ def test_overall_analysis_deadline_falls_back_to_template_with_log(client, ctx, 
     row = ctx.db.one("SELECT analysis, analysis_note, log_tail, analyses FROM incident")
     assert row["analysis"] is None and row["analysis_note"] == "unavailable" and row["log_tail"]
     assert row["analyses"] == 1
+
+
+def test_open_incident_message_is_closed_before_installation_is_removed(client, ctx, gh, claude):
+    baseline(client)
+    fail(client, gh, 2)
+    settle(ctx)
+    mid, _ = only_message(ctx)
+    r = post_event(client, "installation", {"action": "deleted", "installation": {"id": INSTALLATION}})
+    assert r.status_code == 202
+    caption = ctx.bot.posted[mid]["caption"]
+    assert "больше не следит" in caption and ctx.bot.posted[mid]["markup"] is None
+    assert ctx.db.one("SELECT COUNT(*) n FROM incident")["n"] == 0

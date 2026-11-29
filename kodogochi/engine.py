@@ -138,7 +138,8 @@ def process_event(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, e
                                                        draft=ev["draft"], title=ev["title"])
         if pr.state == "open" and pr.eligible_since is None and not pr.draft and not pr.credited:
             pr.eligible_since = pr.opened_at
-        effects = R.apply_review(pet, pr, ev["reviewer"], now, rules)
+        if pr.state == "open":  # ревью закрытого без слияния PR бонуса не даёт
+            effects = R.apply_review(pet, pr, ev["reviewer"], now, rules)
         save_pr(c, chat_id, pr, now)
 
     for e in effects:

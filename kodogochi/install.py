@@ -100,13 +100,14 @@ def set_suspended(ctx, installation_id: int, suspended: bool) -> None:
 
 async def detach_installation(ctx, installation_id: int, now: datetime) -> None:
     """Приложение удалили на GitHub: забываем установку и её репозитории."""
+    row = ctx.db.one("SELECT chat_id FROM installation WHERE installation_id = ?", installation_id)
+    if row is None:
+        return
+    chat_id = row["chat_id"]
+    repo_ids = [r["github_repo_id"] for r in ctx.db.all(
+        "SELECT github_repo_id FROM repo WHERE installation_id = ?", installation_id)]
+    await ctx.incidents.close_unplugged(repo_ids)
     with ctx.db.tx() as c:
-        row = c.execute("SELECT chat_id FROM installation WHERE installation_id = ?", (installation_id,)).fetchone()
-        if row is None:
-            return
-        chat_id = row["chat_id"]
-        repo_ids = [r["github_repo_id"] for r in c.execute(
-            "SELECT github_repo_id FROM repo WHERE installation_id = ?", (installation_id,))]
         if chat_id is not None:
             engine.remove_repos(c, chat_id, repo_ids, now)
         c.execute("DELETE FROM installation WHERE installation_id = ?", (installation_id,))
@@ -158,6 +159,7 @@ async def attach_repos(ctx, chat_id: int, installation_id: int) -> SyncResult:
         fresh.append((info, prs))
     present = {i["id"] for i in infos}
     gone = [rid for rid in known if rid not in present]
+    await ctx.incidents.close_unplugged(gone)
     with ctx.db.tx() as c:
         c.execute("UPDATE installation SET chat_id = ? WHERE installation_id = ?", (chat_id, installation_id))
         for info, prs in fresh:

@@ -119,6 +119,16 @@ def test_pr_and_review_flow(client, ctx):
     assert notifications(ctx) == []  # свежий PR: ревью без сообщения в чат
 
 
+def test_review_of_closed_unmerged_pr_gives_no_credit_or_mood(client, ctx):
+    post_event(client, "pull_request", pr_event("opened"))
+    post_event(client, "pull_request", pr_event("closed"))
+    mood = load_pet(ctx.db.conn, CHAT).mood
+    post_event(client, "pull_request_review", review())
+    assert ctx.db.one("SELECT credited FROM pull_request WHERE number = 7")["credited"] == 0
+    assert load_pet(ctx.db.conn, CHAT).mood == mood
+    assert ctx.db.one("SELECT COUNT(*) n FROM journal WHERE kind = 'pr_reviewed'")["n"] == 0
+
+
 def test_friday_push_via_webhook_uses_chat_timezone(client, ctx):
     # пятница 27.11, 18:30 по Новосибирску = 11:30 UTC
     post_event(client, "push", push(after="f" * 40, pushed_at=1795779000))

@@ -311,6 +311,22 @@ class IncidentService:
             log.warning("incident %s: context unavailable (%s)", row["id"], type(exc).__name__)
             return IncidentContext(notes=[f"context: {type(exc).__name__}"])
 
+    async def close_unplugged(self, repo_ids: list[int]) -> None:
+        """Репозиторий отключают, и вместе с ним из базы уйдут открытые инциденты: правим их сообщения заранее."""
+        if self.ctx.bot is None or not repo_ids:
+            return
+        marks = ", ".join("?" * len(repo_ids))
+        rows = self.ctx.db.all(
+            "SELECT i.*, c.name pet, r.owner, r.name repo_name FROM incident i JOIN chat c ON c.chat_id = i.chat_id"
+            f" JOIN repo r ON r.github_repo_id = i.repo_id WHERE i.repo_id IN ({marks}) AND i.status = 'open'"
+            " AND i.tg_message_id IS NOT NULL", *repo_ids)
+        for row in rows:
+            text = render.unplugged(row["pet"], f"{row['owner']}/{row['repo_name']}")
+            await self._gate(row["chat_id"])
+            await self._tg(row["chat_id"], lambda: self.ctx.avatars.edit(
+                self.ctx.bot, row["chat_id"], row["tg_message_id"], bool(row["has_photo"]), row["avatar"],
+                row["avatar"], text, None))
+
     # ---------- починка ----------
 
     async def _enrich_fix(self, row: sqlite3.Row, chat: sqlite3.Row, repo: sqlite3.Row) -> bool:

@@ -112,6 +112,10 @@ def thinking(pet: str) -> str:
     return f"🤒 <b>{E(pet)} заболел</b>, смотрю лог..."
 
 
+def unplugged(pet: str, repo: str) -> str:
+    return f"🔌 <b>{E(pet)} больше не следит за {E(repo)}</b>\nРепозиторий отключили, поэтому это сообщение не обновится."
+
+
 def _header(v: View) -> str:
     if v.dead:
         return f"🪦 <b>{E(v.pet)} не с нами</b>, а сборка опять упала" + (f" · попытка {v.attempts}"
