@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Администрирование — Кодогочи{% endblock %}
+{% block body %}
+<section class="card">
+  <h1>GitHub App</h1>
+  {% if error %}
+  <p>{{ error }}</p>
+  {% elif done %}
+  <p><b>Готово.</b> Приложение <code>{{ done.slug }}</code> создано, ключи сохранены на сервере.</p>
+  {% if done.role == "demo" %}
+  <p>Теперь установите его только на репозиторий <code>kodogochi-demo</code>.</p>
+  <p><a class="btn" href="{{ done.install }}">Установить на kodogochi-demo</a></p>
+  {% else %}
+  <p>Пользователи подключают команды командой <code>/connect</code> в Telegram-группе.</p>
+  {% endif %}
+  {% else %}
+  {% for r in roles %}
+  <div style="margin:14px 0">
+    {% if r.action %}
+    <form method="post" action="{{ r.action }}">
+      <input type="hidden" name="manifest" value="{{ r.manifest }}">
+      <button class="btn" type="submit">{{ r.title }}</button>
+    </form>
+    {% else %}
+    <p><b>{{ r.title }}:</b> уже создано, <code>{{ r.slug }}</code>. <a href="{{ r.install }}">Страница установки</a></p>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% endif %}
+</section>
+{% endblock %}

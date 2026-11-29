@@ -25,6 +25,7 @@ class Rules:
     quiet_start: str = "23:00"
     quiet_end: str = "09:00"
     friday_after: str = "18:00"
+    quiet: bool = True
 
     @property
     def review_wait(self) -> timedelta:
@@ -47,9 +48,7 @@ class Rules:
 class Pet:
     health: int = 100
     mood: int = 100
-    ci_state: str = "unknown"  # unknown | green | red
-    run_number: int | None = None
-    run_attempt: int | None = None
+    ci_state: str = "unknown"  # unknown | green | red: красный, если красен хоть один workflow
     red_since: datetime | None = None
     red_actor: str | None = None
     sleeping: bool = False
@@ -58,7 +57,18 @@ class Pet:
 
 
 @dataclass
+class Flow:
+    """Один workflow одного репозитория на ветке по умолчанию."""
+    state: str = "unknown"  # unknown | green | red
+    run_number: int | None = None
+    run_attempt: int | None = None
+    red_since: datetime | None = None
+    red_actor: str | None = None
+
+
+@dataclass
 class PR:
+    repo_id: int
     number: int
     author: str
     opened_at: datetime
@@ -108,32 +118,40 @@ def full_days(start: datetime, now: datetime) -> int:
 
 # ---------- 1–2. Сборка упала / починена ----------
 
-def apply_ci(pet: Pet, conclusion: str, run_number: int, run_attempt: int,
-             actor: str | None, now: datetime, red_since: datetime | None = None) -> list[Effect]:
-    """Завершённый запуск CI основной ветки. Старые запуски состояние не откатывают."""
+def apply_run(flow: Flow, conclusion: str, run_number: int, run_attempt: int,
+              actor: str | None, now: datetime) -> bool:
+    """Завершённый запуск workflow на ветке по умолчанию. True — запуск принят (не старый и значимый)."""
     if conclusion not in RED_CONCLUSIONS | GREEN_CONCLUSIONS:
-        return []  # отменённые и прочие исходы оставляют последний значимый результат
+        return False  # отменённые и прочие исходы оставляют последний значимый результат
     version = (run_number, run_attempt)
-    if pet.run_number is not None and version <= (pet.run_number, pet.run_attempt or 0):
-        return []
-    pet.run_number, pet.run_attempt = version
-    key = f"ci:{run_number}:{run_attempt}"
+    if flow.run_number is not None and version <= (flow.run_number, flow.run_attempt or 0):
+        return False  # старые результаты не откатывают состояние
+    flow.run_number, flow.run_attempt = version
     if conclusion in RED_CONCLUSIONS:
+        if flow.state != "red":
+            flow.state, flow.red_since, flow.red_actor = "red", now, actor
+    else:
+        flow.state, flow.red_since, flow.red_actor = "green", None, None
+    return True
+
+
+def sync_ci(pet: Pet, flows: list[Flow], key: str, actor: str | None) -> list[Effect]:
+    """Питомец болеет, пока красен любой workflow; здоровье считается по самому раннему красному."""
+    reds = sorted((f for f in flows if f.state == "red" and f.red_since), key=lambda f: f.red_since)
+    if reds:
         if pet.ci_state == "red":
+            pet.red_since, pet.red_actor = reds[0].red_since, reds[0].red_actor
             return []
-        pet.ci_state = "red"
-        pet.red_since = red_since or now
-        pet.red_actor = actor
-        return [Effect("ci_failed", key, person=actor)]
-    was_red, was_dead = pet.ci_state == "red", pet.dead
-    pet.ci_state = "green"
-    pet.red_since = None
-    pet.red_actor = None
-    pet.health = 100
-    pet.dead = False
-    if not was_red:
+        pet.ci_state, pet.red_since, pet.red_actor = "red", reds[0].red_since, reds[0].red_actor
+        return [Effect("ci_failed", f"ci:{key}", person=actor)]
+    if pet.ci_state != "red":
+        if any(f.state == "green" for f in flows):
+            pet.ci_state = "green"
         return []
-    return [Effect("revived" if was_dead else "ci_fixed", key, helper=actor, person=actor)]
+    was_dead = pet.dead
+    pet.ci_state, pet.red_since, pet.red_actor = "green", None, None
+    pet.health, pet.dead = 100, False
+    return [Effect("revived" if was_dead else "ci_fixed", f"ci:{key}", helper=actor, person=actor)]
 
 
 def tick_health(pet: Pet, now: datetime, rules: Rules) -> list[Effect]:
@@ -170,9 +188,9 @@ def tick_prs(pet: Pet, prs: list[PR], now: datetime, rules: Rules) -> list[Effec
         pet.mood = clamp(pet.mood - rules.mood_step * (steps - pr.last_penalty_day))
         if pr.last_penalty_day == 0:
             effects.append(Effect(
-                "pr_overdue", f"pr_overdue:{pr.number}:{pr.eligible_since.isoformat()}",
+                "pr_overdue", f"pr_overdue:{pr.repo_id}:{pr.number}:{pr.eligible_since.isoformat()}",
                 person=pr.author,
-                facts={"pr_number": pr.number, "pr_wait_hours": int(wait.total_seconds() // 3600)}))
+                facts={"repo_id": pr.repo_id, "pr_number": pr.number, "pr_wait_hours": int(wait.total_seconds() // 3600)}))
         pr.last_penalty_day = steps
     if overdue:
         pet.mood_anchor_at = None
@@ -211,8 +229,8 @@ def _credit(pet: Pet, pr: PR, kind: str, helper: str | None, now: datetime,
     pr.credited = True
     pr.first_review_at = pr.first_review_at or now
     pet.mood = clamp(pet.mood + rules.mood_step)
-    return [Effect(kind, f"credit:{pr.number}", helper=helper, person=helper,
-                   facts={"pr_number": pr.number}, notify=was_overdue)]
+    return [Effect(kind, f"credit:{pr.repo_id}:{pr.number}", helper=helper, person=helper,
+                   facts={"repo_id": pr.repo_id, "pr_number": pr.number}, notify=was_overdue)]
 
 
 def apply_review(pet: Pet, pr: PR, reviewer: str, now: datetime, rules: Rules) -> list[Effect]:

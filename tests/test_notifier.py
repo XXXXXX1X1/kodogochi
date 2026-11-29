@@ -91,7 +91,7 @@ def test_forbidden_blocks_delivery(ctx):
     ctx.sender.error = TelegramForbiddenError(SendMessage(chat_id=1, text="x"), "bot was kicked")
     add(ctx, "friday_push", "f")
     run(ctx)
-    assert ctx.db.one("SELECT delivery_blocked FROM team")["delivery_blocked"] == 1 and quota(ctx) == 0
+    assert ctx.db.one("SELECT delivery_blocked FROM chat")["delivery_blocked"] == 1 and quota(ctx) == 0
 
 
 def test_unknown_outcome_is_uncertain_and_keeps_slot(ctx):
@@ -131,6 +131,35 @@ def test_expired_notification_not_sent(ctx):
 def test_disabled_team_gets_nothing(ctx, hours):
     add(ctx, "friday_push", "f")
     with ctx.db.tx() as c:
-        c.execute("UPDATE team SET status = 'disabled'")
+        c.execute("UPDATE chat SET status = 'disabled'")
     run(ctx)
     assert ctx.sender.sent == []
+
+
+def test_demo_profile_has_no_quiet_hours_and_quota_of_forty(ctx):
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET demo = 1")
+    ctx.clock.advance(hours=13)  # 23:00 по Новосибирску: для обычного чата тишина
+    for i in range(6):
+        add(ctx, "friday_push", f"f{i}")
+        run(ctx)
+    assert len(ctx.sender.sent) == 6 and quota(ctx) == 6
+
+
+def test_demo_profile_rules():
+    from kodogochi.settings import load_settings
+    settings = load_settings({})
+    assert settings.rules().review_wait_hours == 48 and settings.rules().quiet
+    demo = settings.demo_rules()
+    assert (demo.review_wait_hours, demo.daily_notifications, demo.quiet) == (1, 40, False)
+    assert demo.health_loss_per_day == settings.rules().health_loss_per_day
+
+
+def test_overdue_pr_notification_dropped_after_review(ctx):
+    with ctx.db.tx() as c:
+        c.execute("INSERT INTO pull_request (repo_id, number, chat_id, author_login, opened_at, updated_at, state,"
+                  " credited) VALUES (42, 3, ?, 'alice', ?, ?, 'open', 1)",
+                  (CHAT, ctx.clock.now().isoformat(), ctx.clock.now().isoformat()))
+    add(ctx, "pr_overdue", "o1", repo_id=42, pr_number=3, pr_wait_hours=50)
+    run(ctx)
+    assert ctx.sender.sent == [] and statuses(ctx) == ["dropped"]

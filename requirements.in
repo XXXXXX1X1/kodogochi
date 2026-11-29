@@ -5,3 +5,5 @@ apscheduler<4
 jinja2
 httpx
 anthropic
+PyJWT
+cryptography

@@ -1,4 +1,4 @@
-"""POST /webhooks/github/{hook_id}: подпись, лимит размера, дубли, нормализация."""
+"""POST /gh/app: единственный маршрут GitHub App. Подпись, лимит размера, дубли, маршрут по установке."""
 from __future__ import annotations
 
 import hashlib
@@ -11,11 +11,14 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from . import engine
-from .clock import UTC, GameClock, iso, parse
+from .clock import UTC, iso, parse
+from .github import GitHubError
+from .install import attach_repos, detach_installation, set_suspended, sync_text, upsert_installation
 
 log = logging.getLogger("kodogochi.webhook")
 router = APIRouter()
@@ -23,6 +26,7 @@ router = APIRouter()
 MAX_BODY = 2 * 1024 * 1024
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 PR_ACTIONS = {"opened", "reopened", "closed", "ready_for_review", "converted_to_draft"}
+IGNORED_RUN_EVENTS = {"pull_request", "pull_request_target"}
 
 
 class InvalidPayload(ValueError):
@@ -51,8 +55,16 @@ def _int(value: Any) -> int:
     return value
 
 
-def normalize(event: str, p: dict, clock: GameClock, now) -> dict | None:
-    """Полезные поля события. None — тип или действие не поддерживаются."""
+def parse_ts(value: Any) -> datetime:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(value, tz=UTC)
+    if isinstance(value, str):
+        return parse(value)
+    raise InvalidPayload("неверная дата")
+
+
+def normalize(event: str, p: dict, now: datetime) -> dict | None:
+    """Полезные поля события репозитория. None — тип или действие не поддерживаются."""
     try:
         if event == "push":
             ref = p["ref"]
@@ -62,15 +74,17 @@ def normalize(event: str, p: dict, clock: GameClock, now) -> dict | None:
             if not isinstance(after, str) or not SHA_RE.match(after):
                 raise InvalidPayload("after должен быть SHA")
             pushed = p.get("repository", {}).get("pushed_at")
-            at = clock.from_real(parse_ts(pushed)) if pushed else now
             return {"type": "push", "branch": ref.removeprefix("refs/heads/"),
                     "deleted": bool(p.get("deleted", False)), "after": after,
-                    "pusher": _login(p.get("sender")), "at": at}
+                    "pusher": _login(p.get("sender")), "at": parse_ts(pushed) if pushed else now}
         if event == "workflow_run":
             if p.get("action") != "completed":
                 return None
             run = p["workflow_run"]
-            return {"type": "ci", "workflow_id": _int(run["workflow_id"]), "path": run.get("path"),
+            if run.get("event") in IGNORED_RUN_EVENTS:
+                return None
+            return {"type": "ci", "workflow_id": _int(run["workflow_id"]),
+                    "workflow_name": str(run.get("name") or "CI")[:80],
                     "branch": run.get("head_branch"), "run_number": _int(run["run_number"]),
                     "run_attempt": _int(run.get("run_attempt", 1)),
                     "conclusion": str(run.get("conclusion") or ""), "actor": _login(run.get("actor"))}
@@ -80,7 +94,7 @@ def normalize(event: str, p: dict, clock: GameClock, now) -> dict | None:
             pr = p["pull_request"]
             return {"type": "pr", "action": p["action"], "number": _int(pr["number"]),
                     "author": _login(pr["user"]) or "unknown", "draft": bool(pr.get("draft", False)),
-                    "created_at": clock.from_real(parse_ts(pr["created_at"])),
+                    "created_at": parse_ts(pr["created_at"]),
                     "merged": bool(pr.get("merged", False)), "merger": _login(pr.get("merged_by"))}
         if event == "pull_request_review":
             if p.get("action") != "submitted":
@@ -91,18 +105,10 @@ def normalize(event: str, p: dict, clock: GameClock, now) -> dict | None:
                 raise InvalidPayload("нет автора ревью")
             return {"type": "review", "number": _int(pr["number"]), "reviewer": reviewer,
                     "author": _login(pr["user"]) or "unknown", "draft": bool(pr.get("draft", False)),
-                    "created_at": clock.from_real(parse_ts(pr["created_at"]))}
+                    "created_at": parse_ts(pr["created_at"])}
     except (KeyError, TypeError, AttributeError) as exc:
         raise InvalidPayload(str(exc)) from exc
     return None
-
-
-def parse_ts(value: Any) -> datetime:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return datetime.fromtimestamp(value, tz=UTC)
-    if isinstance(value, str):
-        return parse(value)
-    raise InvalidPayload("неверная дата")
 
 
 def minimal(ev: dict) -> str:
@@ -110,31 +116,41 @@ def minimal(ev: dict) -> str:
                       ensure_ascii=False)
 
 
-@router.post("/webhooks/github/{hook_id}")
-async def github_webhook(hook_id: str, request: Request):
-    ctx = request.app.state.ctx
-    rid = "req-" + secrets.token_hex(4)
+def claim(c: sqlite3.Connection, delivery: str, now: datetime) -> bool:
+    """Первая доставка с этим id в транзакции; повтор — False."""
+    return c.execute("INSERT OR IGNORE INTO delivery (delivery_id, received_at) VALUES (?, ?)",
+                     (delivery[:64], iso(now))).rowcount == 1
+
+
+async def read_body(request: Request) -> bytes | None:
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > MAX_BODY:
-        return error(413, "payload_too_large", "Событие больше 2 МиБ", rid)
+        return None
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
         if len(body) > MAX_BODY:
-            return error(413, "payload_too_large", "Событие больше 2 МиБ", rid)
+            return None
+    return bytes(body)
 
-    repo = ctx.db.one("SELECT r.*, t.status FROM repository r JOIN team t USING (chat_id)"
-                      " WHERE r.hook_id = ?", hook_id)
-    if repo is None or repo["status"] == "disabled":
-        return error(404, "not_found", "Адрес не найден", rid)
 
+@router.post("/gh/app")
+async def gh_app(request: Request):
+    ctx = request.app.state.ctx
+    rid = "req-" + secrets.token_hex(4)
+    body = await read_body(request)
+    if body is None:
+        return error(413, "payload_too_large", "Событие больше 2 МиБ", rid)
+    app = ctx.main_app
+    if app is None:
+        return error(503, "not_configured", "GitHub App ещё не создано", rid)
     event = request.headers.get("x-github-event")
     delivery = request.headers.get("x-github-delivery")
     signature = request.headers.get("x-hub-signature-256")
     if not (event and delivery and signature):
         return error(400, "missing_headers", "Нужны X-GitHub-Event, X-GitHub-Delivery и X-Hub-Signature-256", rid)
-    if not signature_ok(repo["webhook_secret"], bytes(body), signature):
-        log.warning("bad signature hook=%s %s", hook_id[:6], rid)
+    if not signature_ok(app.creds.webhook_secret, body, signature):
+        log.warning("bad signature %s", rid)
         return error(401, "bad_signature", "Подпись не сходится", rid)
     try:
         payload = json.loads(body)
@@ -143,42 +159,75 @@ async def github_webhook(hook_id: str, request: Request):
     if not isinstance(payload, dict):
         return error(400, "invalid_json", "Ожидался JSON-объект", rid)
 
-    repo_id = payload.get("repository", {}).get("id") if isinstance(payload.get("repository"), dict) else None
-    if not isinstance(repo_id, int):
-        return error(422, "invalid_payload", "Нет repository.id", rid)
-    if repo_id != repo["github_repo_id"]:
-        log.warning("repo mismatch hook=%s %s", hook_id[:6], rid)
-        return error(409, "repository_mismatch", "Событие другого репозитория", rid)
-
-    chat_id = repo["chat_id"]
     now = ctx.clock.now()
+    ctx.db.set_meta("last_webhook_at", iso(now))
+    if ctx.db.one("SELECT 1 FROM delivery WHERE delivery_id = ?", delivery[:64]):
+        return JSONResponse({"status": "duplicate"}, status_code=200)
     if event == "ping":
-        with ctx.db.tx() as c:
-            activated = engine.activate(c, chat_id, now)
-        if activated:
-            ctx.on_activated(chat_id)
-        return JSONResponse({"status": "accepted"}, status_code=202)
-    if repo["status"] != "active":
-        return JSONResponse({"status": "ignored"}, status_code=200)
-
+        return JSONResponse({"status": "pong"}, status_code=200)
     try:
-        ev = normalize(event, payload, ctx.clock, now)
+        if event in ("installation", "installation_repositories"):
+            return await handle_installation(ctx, event, payload, delivery, now, rid)
+        return handle_repo_event(ctx, event, payload, delivery, now, rid)
     except InvalidPayload as exc:
         return error(422, "invalid_payload", f"Проверьте формат события: {exc}", rid)
-    if ev is None:
-        return JSONResponse({"status": "ignored"}, status_code=200)
-
-    try:
-        with ctx.db.tx() as c:
-            cur = c.execute(
-                "INSERT OR IGNORE INTO event (chat_id, origin, kind, source_key, occurred_at, processed_at,"
-                " payload_min) VALUES (?, 'webhook', ?, ?, ?, ?, ?)",
-                (chat_id, ev["type"], delivery[:64], iso(now), iso(now), minimal(ev)))
-            if cur.rowcount == 0:
-                return JSONResponse({"status": "duplicate"}, status_code=200)
-            engine.process_webhook(c, chat_id, cur.lastrowid, ev, now, ctx.rules)
+    except (GitHubError, httpx.HTTPError):
+        log.exception("github call failed %s", rid)
+        return error(502, "github_unavailable", "GitHub не ответил, повторите доставку", rid)
     except sqlite3.Error:
         log.exception("sqlite error %s", rid)
         return error(503, "unavailable", "Питомец временно недоступен", rid)
+
+
+def handle_repo_event(ctx, event: str, payload: dict, delivery: str, now: datetime, rid: str) -> JSONResponse:
+    ev = normalize(event, payload, now)
+    if ev is None:
+        return JSONResponse({"status": "ignored"}, status_code=200)
+    repo_obj, inst_obj = payload.get("repository"), payload.get("installation")
+    repo_id = repo_obj.get("id") if isinstance(repo_obj, dict) else None
+    if not isinstance(repo_id, int):
+        return error(422, "invalid_payload", "Нет repository.id", rid)
+    with ctx.db.tx() as c:
+        repo = c.execute("SELECT * FROM repo WHERE github_repo_id = ?", (repo_id,)).fetchone()
+        chat = c.execute("SELECT * FROM chat WHERE chat_id = ?", (repo["chat_id"],)).fetchone() if repo else None
+        inst_id = inst_obj.get("id") if isinstance(inst_obj, dict) else None
+        if repo is None or chat["status"] != "active" or inst_id != repo["installation_id"]:
+            return JSONResponse({"status": "ignored"}, status_code=200)
+        if not claim(c, delivery, now):
+            return JSONResponse({"status": "duplicate"}, status_code=200)
+        cur = c.execute(
+            "INSERT OR IGNORE INTO event (chat_id, origin, kind, source_key, occurred_at, processed_at, payload_min)"
+            " VALUES (?, 'webhook', ?, ?, ?, ?, ?)",
+            (chat["chat_id"], ev["type"], delivery[:64], iso(now), iso(now), minimal(ev)))
+        if cur.rowcount:
+            engine.process_event(c, chat, repo, cur.lastrowid, ev, now, ctx.rules_for(chat["demo"]))
     ctx.wake_notifier()
+    return JSONResponse({"status": "accepted"}, status_code=202)
+
+
+async def handle_installation(ctx, event: str, payload: dict, delivery: str, now: datetime,
+                              rid: str) -> JSONResponse:
+    inst = payload.get("installation")
+    if not isinstance(inst, dict) or not isinstance(inst.get("id"), int):
+        return error(422, "invalid_payload", "Нет installation.id", rid)
+    action, inst_id = payload.get("action"), inst["id"]
+    account = (inst.get("account") or {}).get("login") or "unknown"
+    if event == "installation":
+        if action == "created":
+            upsert_installation(ctx, inst_id, account, now)
+        elif action == "deleted":
+            await detach_installation(ctx, inst_id, now)
+        elif action in ("suspend", "unsuspend"):
+            set_suspended(ctx, inst_id, action == "suspend")
+        else:
+            return JSONResponse({"status": "ignored"}, status_code=200)
+    else:
+        row = ctx.db.one("SELECT chat_id FROM installation WHERE installation_id = ?", inst_id)
+        if row is None or row["chat_id"] is None:
+            return JSONResponse({"status": "ignored"}, status_code=200)  # привязка подтянет репозитории сама
+        result = await attach_repos(ctx, row["chat_id"], inst_id)
+        if result.added or result.removed or result.skipped:
+            await ctx.say(row["chat_id"], sync_text(result))
+    with ctx.db.tx() as c:
+        claim(c, delivery, now)
     return JSONResponse({"status": "accepted"}, status_code=202)

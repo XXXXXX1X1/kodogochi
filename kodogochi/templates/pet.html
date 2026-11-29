@@ -35,7 +35,8 @@
       <div class="bar"><i style="width:{{ pet.health }}%;background:{% if pet.health >= 70 %}#57c76b{% elif pet.health >= 40 %}#e2b33d{% else %}#e5534b{% endif %}"></i></div></div>
     <div class="meter"><div class="row"><span>Настроение</span><span>{{ pet.mood }}/100</span></div>
       <div class="bar"><i style="width:{{ pet.mood }}%;background:#8f7ff0"></i></div></div>
-    {% if repo_url %}<div class="muted">Репозиторий: <a href="{{ repo_url }}">{{ repo_name }}</a></div>{% endif %}
+    {% if repos %}<div class="muted">Репозитории: {% for r in repos %}<a href="https://github.com/{{ r }}">{{ r }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if hidden_repos %} и ещё {{ hidden_repos }} приватных{% endif %}</div>
+    {% elif hidden_repos %}<div class="muted">Приватных репозиториев: {{ hidden_repos }}</div>{% endif %}
   </div>
 </section>
 

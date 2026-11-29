@@ -1,4 +1,4 @@
-"""Очередь уведомлений: квота 5 в сутки, тихие часы, склейка, приоритет смерти и воскрешения.
+"""Очередь уведомлений: квота и тихие часы по профилю чата, склейка, приоритет смерти и воскрешения.
 
 Слот квоты резервируется в базе до отправки. Известный отказ Telegram (429, 403, 400)
 слот возвращает; неизвестный исход (таймаут, обрыв, перезапуск) — нет, и повтора не будет.
@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from aiogram.exceptions import (TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat,
                                 TelegramNetworkError, TelegramRetryAfter)
 
-from .clock import GameClock, iso, parse
+from .clock import Clock, iso
 from .db import Database, load_pet, load_pr, migrate_chat
 from .rules import Rules
 from .voice import Voice
@@ -28,6 +28,8 @@ THANKS = {"ci_fixed", "revived", "pr_reviewed", "pr_merged"}
 
 
 def in_quiet(local: datetime, rules: Rules) -> bool:
+    if not rules.quiet:
+        return False
     t, start, end = local.time(), rules.quiet_start_t, rules.quiet_end_t
     return (t >= start or t < end) if start > end else (start <= t < end)
 
@@ -41,9 +43,9 @@ def next_window(local: datetime, rules: Rules, next_day: bool = False) -> dateti
 
 
 class Notifier:
-    def __init__(self, db: Database, clock: GameClock, rules: Rules, voice: Voice,
+    def __init__(self, db: Database, clock: Clock, rules_for: Callable[[bool], Rules], voice: Voice,
                  send: Sender, public_url: str):
-        self.db, self.clock, self.rules, self.voice = db, clock, rules, voice
+        self.db, self.clock, self.rules_for, self.voice = db, clock, rules_for, voice
         self.send, self.public_url = send, public_url
 
     def recover(self) -> None:
@@ -57,7 +59,7 @@ class Notifier:
             c.execute("UPDATE notification SET status = 'expired' WHERE status = 'pending' AND expires_at < ?",
                       (iso(now),))
         chats = self.db.all(
-            "SELECT DISTINCT n.chat_id FROM notification n JOIN team t USING (chat_id)"
+            "SELECT DISTINCT n.chat_id FROM notification n JOIN chat t USING (chat_id)"
             " WHERE n.status = 'pending' AND n.not_before <= ? AND t.status = 'active'"
             " AND t.delivery_blocked = 0", iso(now))
         for row in chats:
@@ -73,7 +75,7 @@ class Notifier:
         if n["kind"] == "fell_asleep":
             return not pet.sleeping
         if n["kind"] == "pr_overdue":
-            pr = load_pr(c, chat_id, facts["pr_number"])
+            pr = load_pr(c, facts["repo_id"], facts["pr_number"])
             return pr is None or pr.credited or pr.state != "open" or pr.draft
         return False
 
@@ -92,13 +94,14 @@ class Notifier:
         return priority[:1] if priority else fresh
 
     async def deliver_chat(self, chat_id: int, now: datetime) -> None:
-        team = self.db.one("SELECT * FROM team WHERE chat_id = ?", chat_id)
+        team = self.db.one("SELECT * FROM chat WHERE chat_id = ?", chat_id)
+        rules = self.rules_for(bool(team["demo"]))
         local = now.astimezone(ZoneInfo(team["tz"]))
         while batch := self._next_batch(chat_id, now):
             ids = [n["id"] for n in batch]
             marks = ",".join("?" * len(ids))
-            if in_quiet(local, self.rules):
-                self._postpone(ids, next_window(local, self.rules))
+            if in_quiet(local, rules):
+                self._postpone(ids, next_window(local, rules))
                 return
             local_date = local.date().isoformat()
             batch_id = secrets.token_hex(6)
@@ -108,12 +111,12 @@ class Notifier:
                 cur = c.execute(
                     "UPDATE daily_quota SET reserved_count = reserved_count + 1"
                     " WHERE chat_id = ? AND local_date = ? AND reserved_count < ?",
-                    (chat_id, local_date, self.rules.daily_notifications))
+                    (chat_id, local_date, rules.daily_notifications))
                 if cur.rowcount == 1:
                     c.execute(f"UPDATE notification SET status = 'sending', attempts = attempts + 1, batch_id = ?"
                               f" WHERE id IN ({marks})", (batch_id, *ids))
             if cur.rowcount == 0:
-                self._postpone(ids, next_window(local, self.rules, next_day=True))
+                self._postpone(ids, next_window(local, rules, next_day=True))
                 return
             text = await self._compose(chat_id, team, batch)
             if not await self._send(chat_id, local_date, ids, text, now):
@@ -136,14 +139,14 @@ class Notifier:
             with self.db.tx() as c:
                 self._release(c, chat_id, local_date)
                 c.execute(f"UPDATE notification SET status = 'pending', not_before = ? WHERE id IN ({marks})",
-                          (iso(now + self.clock.game_seconds(exc.retry_after)), *ids))
+                          (iso(now + timedelta(seconds=exc.retry_after)), *ids))
             return False
         except TelegramForbiddenError:
             log.warning("chat %s: bot has no access, delivery paused", chat_id)
             with self.db.tx() as c:
                 self._release(c, chat_id, local_date)
                 c.execute(f"UPDATE notification SET status = 'pending' WHERE id IN ({marks})", ids)
-                c.execute("UPDATE team SET delivery_blocked = 1 WHERE chat_id = ?", (chat_id,))
+                c.execute("UPDATE chat SET delivery_blocked = 1 WHERE chat_id = ?", (chat_id,))
             return False
         except TelegramMigrateToChat as exc:
             with self.db.tx() as c:

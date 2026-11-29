@@ -15,11 +15,11 @@
   <div class="row">{% for v, svg in pets.items() %}<figure>{{ svg }}<figcaption>{{ titles[v] }}</figcaption></figure>{% endfor %}</div>
 </section>
 <section class="card">
-  <h2>Как завести за 3 минуты</h2>
+  <h2>Как завести за 2 минуты</h2>
   <ol>
     <li>Добавьте бота в чат команды{% if bot_username %} — <a href="https://t.me/{{ bot_username }}?startgroup=start">@{{ bot_username }}</a>{% endif %}.</li>
-    <li>Администратор пишет <code>/start</code> и придумывает имя питомцу.</li>
-    <li>В личном чате бот выдаст адрес и секрет webhook — вставьте их в Settings → Webhooks репозитория.</li>
+    <li>Администратор группы пишет <code>/connect</code> и нажимает кнопку.</li>
+    <li>В GitHub выберите репозитории и нажмите <b>Install</b>. Ничего копировать не нужно.</li>
     <li>Участники пишут <code>/me логин-github</code>, чтобы питомец звал их по имени.</li>
   </ol>
 </section>

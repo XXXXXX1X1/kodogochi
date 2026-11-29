@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Подключение — Кодогочи{% endblock %}
+{% block body %}
+<section class="card">
+  {% if kind == "done" %}
+  <h1>Готово!</h1>
+  <p>Приложение установлено, репозитории подключены. Вернитесь в Telegram: питомец уже написал в чат.</p>
+  {% elif kind == "code" %}
+  <h1>Остался один шаг</h1>
+  <p>Не получилось понять, какой чат подключать. Напишите в группе команду, код действует 30 минут:</p>
+  <p><code style="font-size:24px">/bind {{ code }}</code></p>
+  {% else %}
+  <h1>Не получилось подключить</h1>
+  <p>{{ message }}</p>
+  {% endif %}
+</section>
+{% endblock %}
