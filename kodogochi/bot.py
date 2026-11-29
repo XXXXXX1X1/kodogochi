@@ -16,19 +16,21 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup,
                            LinkPreviewOptions, Message)
 
 from .art import avatar_for_view
-from . import qa
+from . import demo, qa
 from .clock import iso
 from .digest import send_digest
 from .db import load_open_prs, load_pet, migrate_chat
 from .github import GitHubError
 from .install import SetupError, bind_by_code, create_state, install_url, sync_text
 from .render import CAPTION_LIMIT, duration, shorten
+from .sim import Refused
 from .rules import pr_waiting, view
 
 log = logging.getLogger("kodogochi.bot")
@@ -51,12 +53,18 @@ HELP = """<b>Кодогочи</b>: слежу за сборками и PR в Git
 /me логин — привязать свой логин GitHub, чтобы я звал вас по имени
 /help — эта подсказка
 
+<b>В демо-чате</b>
+/break или кнопка «Сломать сборку» — робот-имитатор ломает сборку настоящим коммитом
+/fix или кнопка «Починить» — он же чинит (после любого из двух действий пауза 5 минут)
+
 <b>Администратору группы</b>
 /connect — подключить репозитории GitHub
 /bind код — привязать установку, если страница показала шестизначный код
 /deep on или /deep off — разбор с ИИ (для приватных репозиториев выключен по умолчанию)
 /name имя — назвать питомца
 /tz пояс — часовой пояс чата, например /tz Asia/Novosibirsk
+/demo код — сделать чат демо-чатом с симулятором (код показывает страница /admin)
+/sim on или /sim off — включить или выключить симулятор в демо-чате
 /disable — отключить питомца"""
 
 
@@ -282,6 +290,69 @@ async def group_deep(message: Message, command: CommandObject, ctx):
                             "от Anthropic. Выключить: /deep off.")
     else:
         await message.reply("Выключил ИИ. Разборы будут по шаблону, логи и код никуда не уходят.")
+
+
+@router.message(Command("demo"), F.chat.type.in_(GROUPS))
+async def group_demo(message: Message, command: CommandObject, ctx):
+    if not await is_admin(message, message.chat.id, message.from_user.id):
+        await message.reply("Сделать чат демо-чатом может только администратор группы.")
+        return
+    try:
+        demo.check_code(ctx, message.from_user.id, (command.args or "").strip())
+        ensure_chat(ctx, message.chat.id, message.from_user.id)
+        text = await demo.setup(ctx, message.chat.id)
+    except SetupError as exc:
+        await message.reply(html.escape(str(exc)))
+        return
+    except (GitHubError, httpx.HTTPError):
+        log.exception("demo setup failed")
+        text = "GitHub сейчас не отвечает. Попробуйте через минуту."
+    await message.reply(text)
+
+
+async def run_sim(ctx, chat_id: int, action: str) -> tuple[str, bool]:
+    """Ответ человеку и «удалось ли» для /break, /fix и кнопок симулятора."""
+    try:
+        return await ctx.sim.manual(chat_id, action), True
+    except Refused as exc:
+        return str(exc), False
+
+
+@router.message(Command("break"), F.chat.type.in_(GROUPS))
+async def group_break(message: Message, ctx):
+    await message.reply((await run_sim(ctx, message.chat.id, "break"))[0])
+
+
+@router.message(Command("fix"), F.chat.type.in_(GROUPS))
+async def group_fix(message: Message, ctx):
+    await message.reply((await run_sim(ctx, message.chat.id, "fix"))[0])
+
+
+@router.callback_query(F.data.in_({"sim:break", "sim:fix"}))
+async def sim_button(cb: CallbackQuery, ctx):
+    text, ok = await run_sim(ctx, cb.message.chat.id, cb.data.removeprefix("sim:"))
+    try:
+        await cb.answer(re.sub(r"<[^>]+>", "", html.unescape(text))[:190], show_alert=not ok)
+    except TelegramBadRequest:  # кнопку нажали давно, Telegram уже не принимает ответ: коммит при этом сделан
+        log.warning("button answer expired", exc_info=True)
+
+
+@router.message(Command("sim"), F.chat.type.in_(GROUPS))
+async def group_sim(message: Message, command: CommandObject, ctx):
+    if not await is_admin(message, message.chat.id, message.from_user.id):
+        await message.reply("Симулятор переключает только администратор группы.")
+        return
+    state = ctx.sim.row(message.chat.id)
+    arg = (command.args or "").strip().lower()
+    if state is None:
+        await message.reply("Это не демо-чат. Сделать его демо-чатом: /demo код.")
+    elif arg in ("on", "off"):
+        ctx.sim.set_enabled(message.chat.id, arg == "on")
+        await message.reply("Симулятор включён." if arg == "on" else "Симулятор выключен: коммитов не будет, "
+                            "кнопки и /break с /fix тоже молчат.")
+    else:
+        status = "на паузе после ошибок" if state["paused"] else "включён" if state["enabled"] else "выключен"
+        await message.reply(f"Симулятор {status}. Переключить: /sim on или /sim off.")
 
 
 INCIDENT_BUTTON = re.compile(r"^inc:(log|fix|flaky):(\d{1,12})$")

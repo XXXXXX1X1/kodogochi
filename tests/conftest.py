@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -62,6 +63,17 @@ class FakeGitHub:
         self.commits: dict[str, dict] = {}             # sha -> коммит целиком
         self.compares: dict[str, dict] = {}            # "base...head" -> ответ сравнения
         self.green: dict[int, str] = {}                # workflow_id -> head_sha последнего зелёного (запасной REST)
+        # демо-репозиторий для симулятора
+        self.app_installations: list[dict] = []        # ответ GET /app/installations
+        self.repo_installation: dict[str, int] = {}    # "owner/name" -> установка основного приложения
+        self.files: dict[tuple[str, str], str] = {}    # (ветка, путь) -> текст
+        self.refs: dict[str, str] = {"main": sha(1)}   # ветка -> SHA
+        self.writes: list[dict] = []                   # PUT contents: тело запроса + ветка и путь
+        self.opened: list[dict] = []                   # открытые PR
+        self.merged: list[int] = []
+        self.deleted: list[str] = []
+        self.merge_status = 200
+        self.rate_header: str | None = None            # X-RateLimit-Remaining в ответах симулятору
 
     def add_installation(self, installation_id=INSTALLATION, created_at="2026-11-23T02:55:00Z", account="team",
                          repos=None):
@@ -107,6 +119,38 @@ class FakeGitHub:
         if m := re.fullmatch(r"/repos/[^/]+/[^/]+/actions/workflows/(\d+)/runs", path):
             sha_ = self.green.get(int(m.group(1)))
             return httpx.Response(200, json={"workflow_runs": [{"head_sha": sha_}] if sha_ else []})
+        if path == "/app/installations":
+            jwt.decode(token, PUB, algorithms=["RS256"], options={"verify_exp": False, "verify_iat": False})
+            return httpx.Response(200, json=self.app_installations)
+        if m := re.fullmatch(r"/repos/([^/]+/[^/]+)/installation", path):
+            inst = self.repo_installation.get(m.group(1))
+            return httpx.Response(200, json={"id": inst}) if inst else httpx.Response(404, json={"message": "Not Found"})
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/contents/(.+)", path):
+            return self._contents(request, m.group(1))
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/git/ref/heads/(.+)", path):
+            ref = self.refs.get(m.group(1))
+            return httpx.Response(200, json={"object": {"sha": ref}}) if ref else httpx.Response(404, json={})
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/git/refs", path):
+            body = json.loads(request.content)
+            branch = body["ref"].removeprefix("refs/heads/")
+            if branch in self.refs:
+                return httpx.Response(422, json={"message": "Reference already exists"})
+            self.refs[branch] = body["sha"]
+            self.files.update({(branch, p): t for (b, p), t in list(self.files.items()) if b == "main"})
+            return httpx.Response(201, json={})
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/git/refs/heads/(.+)", path):
+            self.deleted.append(m.group(1))
+            if self.refs.pop(m.group(1), None) is None:
+                return httpx.Response(422, json={"message": "Reference does not exist"})
+            return httpx.Response(204)
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/pulls/(\d+)/merge", path):
+            if self.merge_status != 200:
+                return httpx.Response(self.merge_status, json={"message": "not mergeable"})
+            self.merged.append(int(m.group(1)))
+            return httpx.Response(200, json={"merged": True})
+        if request.method == "POST" and re.fullmatch(r"/repos/[^/]+/[^/]+/pulls", path):
+            self.opened.append(json.loads(request.content))
+            return httpx.Response(201, json={"number": 100 + len(self.opened)})
         if path == "/installation/repositories":
             installation_id = int(token.split("_")[1])
             page, per_page = int(request.url.params["page"]), int(request.url.params["per_page"])
@@ -121,6 +165,24 @@ class FakeGitHub:
             conv = self.conversions.get(m.group(1))
             return httpx.Response(201, json=conv) if conv else httpx.Response(404, json={"message": "Not Found"})
         return httpx.Response(404, json={"message": f"unexpected {path}"})
+
+
+    def _contents(self, request: httpx.Request, path: str) -> httpx.Response:
+        assert request.headers["authorization"].startswith("Bearer ghs_700_")  # токен установки демо-приложения
+        headers = {"x-ratelimit-remaining": self.rate_header} if self.rate_header else {}
+        if request.method == "GET":
+            text = self.files.get((request.url.params["ref"], path))
+            if text is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"content": base64.b64encode(text.encode()).decode() + "\n",
+                                             "sha": f"blob-{len(text)}"}, headers=headers)
+        body = json.loads(request.content)
+        key = (body["branch"], path)
+        if body["sha"] != f"blob-{len(self.files[key])}":
+            return httpx.Response(409, json={"message": "does not match"})
+        self.files[key] = base64.b64decode(body["content"]).decode()
+        self.writes.append({**body, "path": path, "text": self.files[key]})
+        return httpx.Response(200, json={"commit": {"sha": sha(5000 + len(self.writes))}}, headers=headers)
 
 
 class FakeSender:
@@ -148,6 +210,7 @@ class FakeBot:
         self.history: list[tuple[str, int, str, str | None]] = []  # (метод, message_id, подпись, аватар)
         self.fail: dict[str, Exception] = {}  # имя метода -> ошибка при следующем вызове
         self.admins: set[int] = {7}
+        self.pinned: list[tuple[int, int]] = []
         self.menus: list[tuple[list[str], str]] = []  # (команды, область) для каждого set_my_commands
         self.session = SimpleNamespace(close=self._close)
         self._ids = 100
@@ -201,6 +264,10 @@ class FakeBot:
         self._maybe_fail("edit_message_text")
         self.posted[message_id].update(caption=text, markup=reply_markup)
         self.history.append(("edit_message_text", message_id, text, None))
+
+    async def pin_chat_message(self, chat_id, message_id, disable_notification=False):
+        self._maybe_fail("pin_chat_message")
+        self.pinned.append((chat_id, message_id))
 
     async def set_my_commands(self, commands, scope=None):
         self.menus.append(([c.command for c in commands], type(scope).__name__))

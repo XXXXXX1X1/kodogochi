@@ -10,6 +10,7 @@
   {% if done.role == "demo" %}
   <p>Теперь установите его только на репозиторий <code>kodogochi-demo</code>.</p>
   <p><a class="btn" href="{{ done.install }}">Установить на kodogochi-demo</a></p>
+  <p>Потом в демо-группе (бот там админ): <code>/demo {{ demo_code }}</code>. Код одноразовый, он же виден на этой странице.</p>
   {% else %}
   <p>Пользователи подключают команды командой <code>/connect</code> в Telegram-группе.</p>
   {% endif %}
@@ -26,6 +27,9 @@
     {% endif %}
   </div>
   {% endfor %}
+  {% if demo_code %}
+  <p>Демо-чат: в группе администратор пишет <code>/demo {{ demo_code }}</code>. Код одноразовый.</p>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

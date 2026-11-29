@@ -14,7 +14,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from .clock import iso, parse
-from .ghapp import ROLES, convert_manifest, manifest, save_creds
+from .demo import demo_code
+from .ghapp import ROLES, convert_manifest, install_link, manifest, save_creds
 from .github import GitHubError
 from .web import templates
 
@@ -50,10 +51,6 @@ def take_state(ctx, token: str) -> str | None:
     return row["role"]
 
 
-def install_link(slug: str) -> str:
-    return f"https://github.com/apps/{slug}/installations/new"
-
-
 @router.get("/admin", response_class=HTMLResponse)
 async def admin_page(request: Request, key: str = ""):
     ctx = request.app.state.ctx
@@ -70,7 +67,8 @@ async def admin_page(request: Request, key: str = ""):
             roles.append({"role": role, "title": TITLES[role],
                           "action": f"https://github.com/settings/apps/new?state={new_state(ctx, role)}",
                           "manifest": json.dumps(manifest(role, ctx.settings.public_url))})
-    return templates.TemplateResponse(request, "admin.html", {"roles": roles}, headers=NO_STORE)
+    return templates.TemplateResponse(request, "admin.html", {
+        "roles": roles, "demo_code": demo_code(ctx) if "demo" in ctx.apps else None}, headers=NO_STORE)
 
 
 @router.get("/admin/callback", response_class=HTMLResponse)
@@ -91,4 +89,5 @@ async def admin_callback(request: Request, code: str = "", state: str = ""):
             status_code=502, headers=NO_STORE)
     ctx.load_apps()
     return templates.TemplateResponse(request, "admin.html", {
-        "done": {"role": role, "slug": creds.slug, "install": install_link(creds.slug)}}, headers=NO_STORE)
+        "done": {"role": role, "slug": creds.slug, "install": install_link(creds.slug)},
+        "demo_code": demo_code(ctx) if role == "demo" else None}, headers=NO_STORE)

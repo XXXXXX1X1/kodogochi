@@ -93,6 +93,10 @@ class GitHubApp:
         return await self.api.pages("/installation/repositories", token, key="repositories")
 
 
+def install_link(slug: str) -> str:
+    return f"https://github.com/apps/{slug}/installations/new"
+
+
 def manifest(role: str, public_url: str) -> dict:
     hook = {"url": f"{public_url}/gh/app", "active": role == "main"}
     if role == "main":

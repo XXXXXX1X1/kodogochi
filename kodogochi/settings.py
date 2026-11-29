@@ -32,6 +32,7 @@ class Settings:
     llm_daily_usd: float
     tick_seconds: float
     notify_seconds: float
+    sim_seconds: float
     config_dir: Path
 
     @property
@@ -69,5 +70,6 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         llm_daily_usd=float(env.get("LLM_DAILY_USD", "5")),
         tick_seconds=float(env.get("TICK_SECONDS", "300")),
         notify_seconds=float(env.get("NOTIFY_SECONDS", "20")),
+        sim_seconds=float(env.get("SIM_SECONDS", "600")),
         config_dir=Path(env.get("CONFIG_DIR", str(ROOT / "config"))),
     )

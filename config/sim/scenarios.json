@@ -1,0 +1,167 @@
+[
+  {
+    "id": "discount-not-subtracted",
+    "title": "Скидка не вычитается из цены",
+    "kind": "test",
+    "author_break": "Петя Волков",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Упростили apply_discount: убрали лишний вызов",
+    "message_fix": "Вернули вычитание скидки в apply_discount",
+    "edits": [
+      {
+        "path": "shop/pricing.py",
+        "find": "    return round_money(price - discount_amount(price, percent))",
+        "replace": "    return round_money(price)"
+      }
+    ]
+  },
+  {
+    "id": "quantity-off-by-one",
+    "title": "Ошибка на единицу в подсчёте количества",
+    "kind": "test",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Петя Волков",
+    "message_break": "Рефакторинг подсчёта товаров в корзине",
+    "message_fix": "Исправили подсчёт количества: считаем все позиции",
+    "edits": [
+      {
+        "path": "shop/cart.py",
+        "find": "for i in range(len(self.items)):",
+        "replace": "for i in range(len(self.items) - 1):"
+      }
+    ]
+  },
+  {
+    "id": "unused-import",
+    "title": "Неиспользуемый импорт в корзине",
+    "kind": "lint",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Подготовка корзины к хранению позиций",
+    "message_fix": "Убрали неиспользуемый импорт",
+    "edits": [
+      {
+        "path": "shop/cart.py",
+        "find": "from dataclasses import dataclass\n",
+        "replace": "from dataclasses import dataclass, field\n"
+      }
+    ]
+  },
+  {
+    "id": "import-typo",
+    "title": "Опечатка в имени модуля при импорте",
+    "kind": "build",
+    "author_break": "Петя Волков",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Чистка импортов в корзине",
+    "message_fix": "Поправили импорт shop.pricing в корзине",
+    "edits": [
+      {
+        "path": "shop/cart.py",
+        "find": "from shop.pricing import",
+        "replace": "from shop.prising import"
+      }
+    ]
+  },
+  {
+    "id": "wrong-rounding-mode",
+    "title": "Неверный режим округления денег",
+    "kind": "test",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Переходим на банковское округление",
+    "message_fix": "Вернули округление вверх, как просила бухгалтерия",
+    "edits": [
+      {
+        "path": "shop/pricing.py",
+        "find": "from decimal import ROUND_HALF_UP, Decimal",
+        "replace": "from decimal import ROUND_HALF_EVEN, Decimal"
+      },
+      {
+        "path": "shop/pricing.py",
+        "find": "rounding=ROUND_HALF_UP",
+        "replace": "rounding=ROUND_HALF_EVEN"
+      }
+    ]
+  },
+  {
+    "id": "promo-case-sensitive",
+    "title": "Промокод стал чувствителен к регистру",
+    "kind": "test",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Петя Волков",
+    "message_break": "Упростили разбор промокода",
+    "message_fix": "Промокоды снова не зависят от регистра и пробелов",
+    "edits": [
+      {
+        "path": "shop/pricing.py",
+        "find": "PROMO_CODES.get(code.strip().upper())",
+        "replace": "PROMO_CODES.get(code)"
+      }
+    ]
+  },
+  {
+    "id": "delivery-zone-typo",
+    "title": "Опечатка в названии зоны доставки",
+    "kind": "test",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Тарифы доставки: приводим таблицу в порядок",
+    "message_fix": "Исправили ключ зоны region в тарифах доставки",
+    "edits": [
+      {
+        "path": "shop/delivery.py",
+        "find": "\"region\": Decimal(\"450\")",
+        "replace": "\"regoin\": Decimal(\"450\")"
+      }
+    ]
+  },
+  {
+    "id": "test-expectation-changed",
+    "title": "В тесте скидки изменили ожидаемое значение",
+    "kind": "test",
+    "author_break": "Петя Волков",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Обновили тесты скидок под новые цены",
+    "message_fix": "Вернули верное ожидание в тесте скидки",
+    "edits": [
+      {
+        "path": "tests/test_pricing.py",
+        "find": "Decimal(\"15\")) == Decimal(\"170.00\")",
+        "replace": "Decimal(\"15\")) == Decimal(\"175.00\")"
+      }
+    ]
+  },
+  {
+    "id": "dependency-removed",
+    "title": "Из requirements-dev убрали hypothesis",
+    "kind": "dependency",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Петя Волков",
+    "message_break": "Почистили requirements-dev от лишнего",
+    "message_fix": "Вернули hypothesis в dev-зависимости: он нужен тестам",
+    "edits": [
+      {
+        "path": "requirements-dev.txt",
+        "find": "pytest==9.2.0\nhypothesis==6.170.24\n",
+        "replace": "pytest==9.2.0\n"
+      }
+    ]
+  },
+  {
+    "id": "syntax-error",
+    "title": "Синтаксическая ошибка в расчёте доставки",
+    "kind": "build",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Петя Волков",
+    "message_break": "Правки форматирования в delivery.py",
+    "message_fix": "Поправили скобку в расчёте доставки",
+    "edits": [
+      {
+        "path": "shop/delivery.py",
+        "find": "return (base + extra_kg * PER_EXTRA_KG).quantize(Decimal(\"0.01\"))",
+        "replace": "return (base + extra_kg * PER_EXTRA_KG.quantize(Decimal(\"0.01\"))"
+      }
+    ]
+  }
+]

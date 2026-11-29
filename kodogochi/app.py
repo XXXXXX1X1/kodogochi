@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import bot as bot_handlers
-from . import digest, engine
+from . import demo, digest, engine
 from .analyst import Analyst
 from .avatars import Avatars
 from .budget import Budget
@@ -33,6 +33,8 @@ from .incidents import IncidentService
 from .install import router as install_router
 from .notifier import Notifier
 from .rules import Rules
+from .sim import Sim
+from .sim_scenarios import load as load_scenarios
 from .settings import Settings, load_settings
 from .web import router as web_router
 from .webhook import router as webhook_router
@@ -69,6 +71,7 @@ class Ctx:
     bot_username: str | None = None
     notifier: Notifier | None = None
     incidents: IncidentService | None = None
+    sim: Sim | None = None
     apps: dict[str, GitHubApp] = field(default_factory=dict)
     bind_fails: dict[int, list[datetime]] = field(default_factory=dict)
     digest_asked: dict[int, datetime] = field(default_factory=dict)
@@ -178,6 +181,7 @@ def build_ctx(settings: Settings, bot: Bot | None = None, api: GitHub | None = N
               analyst=Analyst(settings.config_dir, settings.anthropic_key, settings.llm_model, budget),
               avatars=Avatars(db, settings.static_dir / "pet"), bot=bot)
     ctx.incidents = IncidentService(ctx)
+    ctx.sim = Sim(ctx, load_scenarios(settings.config_dir))
     ctx.load_apps()
 
     async def send(chat_id: int, avatar: str, text: str) -> int:
@@ -203,6 +207,8 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
             ctx.notifier.recover()
             scheduler = AsyncIOScheduler()
             scheduler.add_job(tick_all, "interval", seconds=settings.tick_seconds, args=[ctx],
+                              max_instances=1, coalesce=True)
+            scheduler.add_job(demo.run_tick, "interval", seconds=settings.sim_seconds, jitter=60, args=[ctx],
                               max_instances=1, coalesce=True)
             scheduler.add_job(digest.send_due, "interval", minutes=5, args=[ctx], max_instances=1, coalesce=True)
             scheduler.add_job(purge, "interval", hours=6, args=[ctx], max_instances=1)

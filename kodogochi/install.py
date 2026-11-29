@@ -206,11 +206,22 @@ def new_code(ctx, installation_id: int) -> str:
     return code
 
 
-async def bind_by_code(ctx, chat_id: int, tg_user_id: int, code: str) -> SyncResult:
+def guess_gate(ctx, tg_user_id: int) -> list[datetime]:
+    """Недавние неверные коды человека; пятый подряд не пропускаем. Общий лимит для /bind и /demo."""
     now = ctx.clock.now()
     fails = [t for t in ctx.bind_fails.get(tg_user_id, []) if now - t < BIND_WINDOW]
     if len(fails) >= BIND_ATTEMPTS:
         raise SetupError("Слишком много неверных кодов. Подождите 10 минут и попробуйте снова.")
+    return fails
+
+
+def note_wrong_guess(ctx, tg_user_id: int, fails: list[datetime]) -> None:
+    ctx.bind_fails[tg_user_id] = [*fails, ctx.clock.now()]
+
+
+async def bind_by_code(ctx, chat_id: int, tg_user_id: int, code: str) -> SyncResult:
+    now = ctx.clock.now()
+    fails = guess_gate(ctx, tg_user_id)
     with ctx.db.tx() as c:
         row = c.execute("SELECT * FROM bind_code WHERE code = ?", (code,)).fetchone()
         inst = None
@@ -221,7 +232,7 @@ async def bind_by_code(ctx, chat_id: int, tg_user_id: int, code: str) -> SyncRes
         if ok:
             c.execute("DELETE FROM bind_code WHERE code = ?", (code,))
     if not ok:
-        ctx.bind_fails[tg_user_id] = [*fails, now]
+        note_wrong_guess(ctx, tg_user_id, fails)
         raise SetupError("Код не подошёл или устарел. Откройте страницу установки заново или нажмите /connect.")
     return await attach_repos(ctx, chat_id, row["installation_id"])
 

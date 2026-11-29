@@ -264,6 +264,41 @@ CREATE TABLE IF NOT EXISTS daily_quota (
     reserved_count INTEGER NOT NULL DEFAULT 0 CHECK (reserved_count >= 0),
     PRIMARY KEY (chat_id, local_date)
 );
+
+-- Демо-симулятор: одно состояние на демо-чат. phase = 'broken' значит, что последняя поломка ещё не откачена.
+CREATE TABLE IF NOT EXISTS sim_state (
+    chat_id INTEGER PRIMARY KEY REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    repo_id INTEGER NOT NULL REFERENCES repo (github_repo_id) ON DELETE CASCADE,
+    installation_id INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    paused INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    phase TEXT NOT NULL DEFAULT 'green' CHECK (phase IN ('green', 'broken')),
+    scenario_id TEXT,
+    scenario_cursor INTEGER NOT NULL DEFAULT 0,
+    broken_at TEXT,
+    last_break_at TEXT,
+    last_cmd_at TEXT,
+    hold_until TEXT,
+    day TEXT NOT NULL DEFAULT '',
+    actions INTEGER NOT NULL DEFAULT 0,
+    breaks INTEGER NOT NULL DEFAULT 0,
+    ticks_since_pr INTEGER NOT NULL DEFAULT 0,
+    pr_number INTEGER,
+    pr_branch TEXT,
+    pr_path TEXT,
+    pr_opened_at TEXT,
+    started_at TEXT NOT NULL,
+    last_nudge_at TEXT
+);
+
+-- Ветки, созданные симулятором: старше суток удаляются.
+CREATE TABLE IF NOT EXISTS sim_branch (
+    chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, name)
+);
 """
 
 
