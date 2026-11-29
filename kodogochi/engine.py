@@ -175,6 +175,13 @@ def add_repo(c: sqlite3.Connection, chat_id: int, installation_id: int, info: di
         save_pr(c, chat_id, pr, now)
 
 
+def set_private(c: sqlite3.Connection, chat_id: int, repo_id: int, private: bool) -> None:
+    """Видимость репозитория изменилась на GitHub. Ставший приватным закрывается от Claude и публичной страницы."""
+    c.execute("UPDATE repo SET private = ? WHERE github_repo_id = ? AND chat_id = ?", (int(private), repo_id, chat_id))
+    if private:
+        c.execute("UPDATE chat SET llm_mode = 'template' WHERE chat_id = ?", (chat_id,))
+
+
 def remove_repos(c: sqlite3.Connection, chat_id: int, repo_ids: list[int], now: datetime) -> None:
     for repo_id in repo_ids:
         c.execute("DELETE FROM repo WHERE github_repo_id = ? AND chat_id = ?", (repo_id, chat_id))

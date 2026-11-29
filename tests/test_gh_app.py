@@ -24,6 +24,14 @@ def test_bad_signature_401_and_nothing_stored(client, ctx):
     assert ctx.db.one("SELECT COUNT(*) n FROM delivery")["n"] == 0
 
 
+def test_non_ascii_signature_is_401_not_500(client):
+    body = b"{}"
+    r = client.post("/gh/app", content=body, headers={
+        "X-GitHub-Event": "push", "X-GitHub-Delivery": "d-x",
+        "X-Hub-Signature-256": "sha256=\xe9".encode("latin-1")})
+    assert r.status_code == 401
+
+
 def test_app_without_credentials_503(client, ctx):
     ctx.apps.clear()
     assert post_event(client, "push", push()).status_code == 503

@@ -55,19 +55,13 @@ CREATE TABLE IF NOT EXISTS repo (
 );
 CREATE INDEX IF NOT EXISTS repo_by_chat ON repo (chat_id);
 
--- Одноразовые ссылки: установка App (state), привязка кодом и создание App по манифесту.
+-- Одноразовые ссылки: установка App (state) и создание App по манифесту.
 CREATE TABLE IF NOT EXISTS install_state (
     token_hash TEXT PRIMARY KEY,
     chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
     tg_user_id INTEGER NOT NULL,
     expires_at TEXT NOT NULL,
     used_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS bind_code (
-    code TEXT PRIMARY KEY,
-    installation_id INTEGER NOT NULL REFERENCES installation (installation_id) ON DELETE CASCADE,
-    expires_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS manifest_state (

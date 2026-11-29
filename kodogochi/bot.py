@@ -1,4 +1,4 @@
-"""Telegram-бот: /connect, /bind, /pet, /ask, /digest, /help, /me, /name, /tz, /deep, /disable.
+"""Telegram-бот: /connect, /pet, /ask, /digest, /help, /me, /name, /tz, /deep, /disable.
 
 В группе бот в режиме приватности и видит только команды и ответы на свои сообщения.
 Подключение репозиториев идёт без личного чата: кнопка из /connect ведёт на установку GitHub App.
@@ -28,7 +28,7 @@ from .clock import iso
 from .digest import send_digest
 from .db import load_open_prs, load_pet, migrate_chat
 from .github import GitHubError
-from .install import SetupError, bind_by_code, create_state, install_url, sync_text
+from .install import SetupError, create_state, install_url
 from .render import CAPTION_LIMIT, duration, shorten
 from .sim import Refused
 from .rules import pr_waiting, view
@@ -38,7 +38,6 @@ router = Router()
 
 DEFAULT_NAME = "Кодогочи"
 LOGIN_RE = re.compile(r"^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$", re.I)
-CODE_RE = re.compile(r"^\d{6}$")
 VIEW_TEXT = {"dead": "умер 🪦", "sleeping": "спит 😴", "sick": "болеет 🤒", "sad": "грустит 😔", "ok": "бодр 😊"}
 GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
 DIGEST_COOLDOWN = timedelta(minutes=1)
@@ -59,7 +58,6 @@ HELP = """<b>Кодогочи</b>: слежу за сборками и PR в Git
 
 <b>Администратору группы</b>
 /connect — подключить репозитории GitHub
-/bind код — привязать установку, если страница показала шестизначный код
 /deep on или /deep off — разбор с ИИ (для приватных репозиториев выключен по умолчанию)
 /name имя — назвать питомца
 /tz пояс — часовой пояс чата, например /tz Asia/Novosibirsk
@@ -183,31 +181,6 @@ async def group_connect(message: Message, ctx):
         "Нажмите кнопку, выберите репозитории, за которыми мне следить, и вернитесь сюда. "
         "Ничего копировать не нужно, ссылка действует 30 минут.",
         reply_markup=kb([InlineKeyboardButton(text="Подключить GitHub", url=install_url(app.creds.slug, token))]))
-
-
-@router.message(Command("bind"), F.chat.type.in_(GROUPS))
-async def group_bind(message: Message, command: CommandObject, ctx):
-    if not await is_admin(message, message.chat.id, message.from_user.id):
-        await message.reply("Привязать установку может только администратор группы.")
-        return
-    code = (command.args or "").strip()
-    if not CODE_RE.match(code):
-        await message.reply("Напишите код со страницы установки: /bind 123456")
-        return
-    if ctx.main_app is None:
-        await message.reply("Сервис ещё не настроен.")
-        return
-    ensure_chat(ctx, message.chat.id, message.from_user.id)
-    try:
-        result = await bind_by_code(ctx, message.chat.id, message.from_user.id, code)
-    except SetupError as exc:
-        await message.reply(html.escape(str(exc)))
-        return
-    except (GitHubError, httpx.HTTPError):
-        log.exception("bind failed")
-        await message.reply("GitHub сейчас не отвечает. Попробуйте через минуту.")
-        return
-    await message.reply(sync_text(result))
 
 
 @router.message(Command("pet"), F.chat.type.in_(GROUPS))

@@ -56,7 +56,7 @@ def test_manifests_match_the_spec():
     assert main["redirect_url"] == "https://pet.test/admin/callback" and main["setup_url"] == "https://pet.test/gh/setup"
     assert main["default_permissions"] == {"actions": "read", "checks": "read", "contents": "read",
                                            "pull_requests": "read", "metadata": "read"}
-    assert main["default_events"] == ["workflow_run", "pull_request", "pull_request_review", "push"]
+    assert main["default_events"] == ["workflow_run", "pull_request", "pull_request_review", "push", "repository"]
     demo = manifest("demo", "https://pet.test")
     assert demo["public"] is False and demo["hook_attributes"]["active"] is False
     assert demo["default_permissions"] == {"contents": "write", "pull_requests": "write", "metadata": "read"}

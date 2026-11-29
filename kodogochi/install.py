@@ -1,8 +1,8 @@
-"""Подключение чата к установке GitHub App: /connect, /gh/setup, /bind и события установки.
+"""Подключение чата к установке GitHub App: /connect, /gh/setup и события установки.
 
-Установка привязывается к чату только по одноразовому state, который выдал админ группы, либо по коду,
-который показала страница после установки. installation_id из адреса никому не верим: подтверждаем его
-запросом под JWT приложения и привязываем только свежую (до 30 минут) и ещё ничью установку.
+Установка привязывается к чату только по одноразовому state, который выдал админ группы. Без state страница
+ничего не делает: код привязки анониму не выдаём. installation_id из адреса подтверждаем запросом под JWT
+приложения и привязываем только свежую (до 30 минут) и ещё ничью установку.
 """
 from __future__ import annotations
 
@@ -30,8 +30,9 @@ router = APIRouter()
 
 LINK_TTL = timedelta(minutes=30)
 FRESH_INSTALL = timedelta(minutes=30)
-BIND_ATTEMPTS = 5
-BIND_WINDOW = timedelta(minutes=10)
+GUESS_ATTEMPTS = 5
+GUESS_WINDOW = timedelta(minutes=10)
+SETUP_HITS = 20  # запросов к /gh/setup с одного адреса за GUESS_WINDOW
 PR_IMPORT_LIMIT = 30
 SETUP_ID = re.compile(r"^\d{1,12}$")
 
@@ -62,6 +63,14 @@ def create_state(ctx, chat_id: int, tg_user_id: int) -> str:
 
 def install_url(slug: str, state: str) -> str:
     return f"https://github.com/apps/{slug}/installations/new?state={state}"
+
+
+def find_state(ctx, token: str) -> sqlite3.Row | None:
+    """Действующий state без погашения. None: нет, просрочен или уже использован."""
+    row = ctx.db.one("SELECT * FROM install_state WHERE token_hash = ?", token_hash(token))
+    if row is None or row["used_at"] is not None or parse(row["expires_at"]) < ctx.clock.now():
+        return None
+    return row
 
 
 def consume_state(ctx, token: str) -> sqlite3.Row | None:
@@ -132,6 +141,8 @@ async def attach_repos(ctx, chat_id: int, installation_id: int) -> SyncResult:
     known = {r["github_repo_id"]: r for r in ctx.db.all("SELECT * FROM repo WHERE installation_id = ?", installation_id)}
     result = SyncResult()
     fresh: list[tuple[dict, list[dict]]] = []
+    flipped = [(rid, bool(i.get("private"))) for i in infos if (rid := i["id"]) in known
+               and bool(known[rid]["private"]) != bool(i.get("private"))]
     for info in infos:
         if info["id"] in known:
             continue
@@ -152,12 +163,34 @@ async def attach_repos(ctx, chat_id: int, installation_id: int) -> SyncResult:
         for info, prs in fresh:
             engine.add_repo(c, chat_id, installation_id, info, prs, now)
             result.added.append(info["full_name"])
+        for repo_id, private in flipped:
+            engine.set_private(c, chat_id, repo_id, private)
         if gone:
             result.removed = [f"{known[r]['owner']}/{known[r]['name']}" for r in gone]
             engine.remove_repos(c, chat_id, gone, now)
         if fresh:
             engine.tick_team(c, chat_id, now, ctx.rules_for(_demo(c, chat_id)), notify=False)
     return result
+
+
+async def refresh_visibility(ctx) -> None:
+    """Раз в сутки перечитываем приватность репозиториев: вебхук repository мог потеряться."""
+    app = ctx.main_app
+    if app is None:
+        return
+    for inst in ctx.db.all("SELECT installation_id, chat_id FROM installation"
+                           " WHERE chat_id IS NOT NULL AND suspended = 0"):
+        try:
+            infos = await app.repositories(inst["installation_id"])
+        except (GitHubError, httpx.HTTPError):
+            log.warning("visibility of installation %s not refreshed", inst["installation_id"], exc_info=True)
+            continue
+        with ctx.db.tx() as c:
+            for info in infos:
+                row = c.execute("SELECT private FROM repo WHERE github_repo_id = ? AND chat_id = ?",
+                                (info["id"], inst["chat_id"])).fetchone()
+                if row is not None and bool(row["private"]) != bool(info.get("private")):
+                    engine.set_private(c, inst["chat_id"], info["id"], bool(info.get("private")))
 
 
 def _demo(c: sqlite3.Connection, chat_id: int) -> bool:
@@ -193,85 +226,62 @@ def is_fresh(ctx, inst: dict) -> bool:
     return ctx.clock.now() - installed_at(inst) <= FRESH_INSTALL
 
 
-def new_code(ctx, installation_id: int) -> str:
-    now = ctx.clock.now()
-    with ctx.db.tx() as c:
-        c.execute("DELETE FROM bind_code WHERE expires_at < ?", (iso(now),))
-        while True:
-            code = f"{secrets.randbelow(1_000_000):06d}"
-            if c.execute("SELECT 1 FROM bind_code WHERE code = ?", (code,)).fetchone() is None:
-                break
-        c.execute("INSERT INTO bind_code (code, installation_id, expires_at) VALUES (?, ?, ?)",
-                  (code, installation_id, iso(now + LINK_TTL)))
-    return code
-
-
 def guess_gate(ctx, tg_user_id: int) -> list[datetime]:
-    """Недавние неверные коды человека; пятый подряд не пропускаем. Общий лимит для /bind и /demo."""
+    """Недавние неверные коды человека; пятый подряд не пропускаем (код /demo)."""
     now = ctx.clock.now()
-    fails = [t for t in ctx.bind_fails.get(tg_user_id, []) if now - t < BIND_WINDOW]
-    if len(fails) >= BIND_ATTEMPTS:
+    fails = [t for t in ctx.code_fails.get(tg_user_id, []) if now - t < GUESS_WINDOW]
+    if len(fails) >= GUESS_ATTEMPTS:
         raise SetupError("Слишком много неверных кодов. Подождите 10 минут и попробуйте снова.")
     return fails
 
 
 def note_wrong_guess(ctx, tg_user_id: int, fails: list[datetime]) -> None:
-    ctx.bind_fails[tg_user_id] = [*fails, ctx.clock.now()]
+    ctx.code_fails[tg_user_id] = [*fails, ctx.clock.now()]
 
 
-async def bind_by_code(ctx, chat_id: int, tg_user_id: int, code: str) -> SyncResult:
-    now = ctx.clock.now()
-    fails = guess_gate(ctx, tg_user_id)
-    with ctx.db.tx() as c:
-        row = c.execute("SELECT * FROM bind_code WHERE code = ?", (code,)).fetchone()
-        inst = None
-        if row is not None and parse(row["expires_at"]) >= now:
-            inst = c.execute("SELECT chat_id FROM installation WHERE installation_id = ?",
-                             (row["installation_id"],)).fetchone()
-        ok = inst is not None and inst["chat_id"] in (None, chat_id)
-        if ok:
-            c.execute("DELETE FROM bind_code WHERE code = ?", (code,))
-    if not ok:
-        note_wrong_guess(ctx, tg_user_id, fails)
-        raise SetupError("Код не подошёл или устарел. Откройте страницу установки заново или нажмите /connect.")
-    return await attach_repos(ctx, chat_id, row["installation_id"])
-
-
-async def finish_setup(ctx, installation_id: int, state: str | None) -> tuple[str, str | None]:
-    """Обработка /gh/setup. Возвращает ('done', None) или ('code', код)."""
+async def finish_setup(ctx, installation_id: int, state: str) -> None:
+    """Обработка /gh/setup: привязывает свежую ничью установку к чату, чей админ выдал state."""
     if ctx.main_app is None:
         raise SetupError("Сервис ещё не настроен.")
+    if not state or find_state(ctx, state) is None:
+        raise SetupError("Ссылка устарела или открыта не из группы. Напишите /connect в группе и нажмите кнопку.")
     inst = await confirm_installation(ctx, installation_id)
     row = ctx.db.one("SELECT chat_id FROM installation WHERE installation_id = ?", installation_id)
     if row is not None and row["chat_id"] is not None:
-        # Репозитории выбрали заново («Configure» в GitHub): обновляем список и тихо сообщаем в чат.
-        result = await attach_repos(ctx, row["chat_id"], installation_id)
-        if result.added or result.removed:
-            await ctx.say(row["chat_id"], sync_text(result))
-        return "done", None
+        return  # список репозиториев обновит вебхук installation_repositories
     if not is_fresh(ctx, inst):
         raise SetupError("Эта установка старше 30 минут. Удалите приложение в GitHub "
                          "(Settings → Applications) и подключите заново через /connect.")
-    upsert_installation(ctx, installation_id, (inst.get("account") or {}).get("login") or "unknown", ctx.clock.now())
-    st = consume_state(ctx, state) if state else None
+    st = consume_state(ctx, state)
     if st is None:
-        return "code", new_code(ctx, installation_id)
+        raise SetupError("Ссылка устарела или уже использована. Напишите /connect в группе ещё раз.")
     chat = ctx.db.one("SELECT status FROM chat WHERE chat_id = ?", st["chat_id"])
     if chat is None or chat["status"] != "active":
         raise SetupError("Чат уже отключён. Напишите /connect в группе ещё раз.")
+    upsert_installation(ctx, installation_id, (inst.get("account") or {}).get("login") or "unknown", ctx.clock.now())
     result = await attach_repos(ctx, st["chat_id"], installation_id)
     await ctx.say(st["chat_id"], sync_text(result), pet_link=True)
-    return "done", None
+
+
+def setup_throttled(ctx, ip: str) -> bool:
+    """/gh/setup открыт всем и дёргает GitHub под JWT приложения, поэтому считаем запросы с одного адреса."""
+    now = ctx.clock.now()
+    hits = [t for t in ctx.setup_hits.get(ip, []) if now - t < GUESS_WINDOW]
+    ctx.setup_hits[ip] = [*hits, now]
+    return len(hits) >= SETUP_HITS
 
 
 @router.get("/gh/setup", response_class=HTMLResponse)
 async def gh_setup(request: Request, installation_id: str = "", state: str = ""):
     ctx = request.app.state.ctx
+    if setup_throttled(ctx, request.client.host if request.client else ""):
+        return templates.TemplateResponse(request, "setup.html", {
+            "kind": "error", "message": "Слишком много запросов. Подождите несколько минут."}, status_code=429)
     if not SETUP_ID.match(installation_id):
         return templates.TemplateResponse(request, "setup.html", {"kind": "error", "message": "Нет номера установки."},
                                           status_code=400)
     try:
-        kind, code = await finish_setup(ctx, int(installation_id), state or None)
+        await finish_setup(ctx, int(installation_id), state)
     except SetupError as exc:
         return templates.TemplateResponse(request, "setup.html", {"kind": "error", "message": str(exc)},
                                           status_code=400)
@@ -280,4 +290,4 @@ async def gh_setup(request: Request, installation_id: str = "", state: str = "")
         return templates.TemplateResponse(request, "setup.html", {
             "kind": "error", "message": "GitHub сейчас не отвечает. Обновите страницу через минуту."},
             status_code=502)
-    return templates.TemplateResponse(request, "setup.html", {"kind": kind, "code": code})
+    return templates.TemplateResponse(request, "setup.html", {"kind": "done"})

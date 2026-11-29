@@ -106,7 +106,7 @@ def manifest(role: str, public_url: str) -> dict:
             "setup_on_update": True,
             "default_permissions": {"actions": "read", "checks": "read", "contents": "read",
                                     "pull_requests": "read", "metadata": "read"},
-            "default_events": ["workflow_run", "pull_request", "pull_request_review", "push"],
+            "default_events": ["workflow_run", "pull_request", "pull_request_review", "push", "repository"],
         }
     return {
         "name": "Kodogochi Demo Team", "url": public_url, "public": False, "hook_attributes": hook,

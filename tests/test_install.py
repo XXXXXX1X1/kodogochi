@@ -1,9 +1,11 @@
 import asyncio
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 from kodogochi import bot as B
-from kodogochi.install import consume_state
+from kodogochi import webhook
+from kodogochi.install import consume_state, refresh_visibility
 
 from .conftest import CHAT, INSTALLATION, START, ci, make_chat, post_event, repo_info
 
@@ -21,6 +23,13 @@ class Msg:
         self.replies.append((text, kwargs))
 
     answer = reply
+
+
+def settle():
+    """Синхронизация репозиториев идёт фоном после ответа 202: ждём её конца."""
+    deadline = time.monotonic() + 5
+    while webhook._background and time.monotonic() < deadline:
+        time.sleep(0.01)
 
 
 def connect(ctx, chat_id=NEW_CHAT, user_id=7):
@@ -90,23 +99,37 @@ def test_setup_state_is_one_time(client, ctx, gh):
     token = state_from(connect(ctx))
     fresh_installation(gh)
     assert setup(client, state=token).status_code == 200
-    # тот же state с другой свежей установкой уже не годится: страница выдаёт код вместо привязки
+    # тот же state с другой свежей установкой уже не годится
     fresh_installation(gh, 902, repos=[repo_info(78, name="api")])
     r = setup(client, 902, state=token)
-    assert "/bind" in r.text
-    assert ctx.db.one("SELECT chat_id FROM installation WHERE installation_id = 902")["chat_id"] is None
+    assert r.status_code == 400 and "/connect" in r.text
+    assert ctx.db.one("SELECT 1 FROM installation WHERE installation_id = 902") is None
 
 
-def test_expired_state_falls_back_to_code(client, ctx, gh):
+def test_setup_without_state_gives_nothing_and_skips_github(client, ctx, gh):
+    fresh_installation(gh)
+    r = setup(client)
+    assert r.status_code == 400 and "/connect" in r.text and "/bind" not in r.text
+    assert ctx.db.one("SELECT 1 FROM installation WHERE installation_id = ?", NEW_INST) is None
+    assert not [c for c in gh.calls if c[1].startswith("/app/installations")]
+
+
+def test_setup_is_throttled_per_ip(client, ctx, gh):
+    for _ in range(20):
+        assert setup(client).status_code == 400
+    assert setup(client).status_code == 429
+    ctx.clock.advance(minutes=11)
+    assert setup(client).status_code == 400
+
+
+def test_expired_state_is_rejected(client, ctx, gh):
     token = state_from(connect(ctx))
     ctx.clock.advance(minutes=31)
-    gh.installations.clear()
     fresh_installation(gh)
     gh.installations[NEW_INST]["created_at"] = "2026-11-23T03:20:00Z"
-    assert consume_state(ctx, token) is None
     r = setup(client, state=token)
-    assert r.status_code == 200 and "/bind" in r.text
-    assert ctx.db.one("SELECT chat_id FROM installation WHERE installation_id = ?", NEW_INST)["chat_id"] is None
+    assert r.status_code == 400 and "/connect" in r.text
+    assert ctx.db.one("SELECT 1 FROM installation WHERE installation_id = ?", NEW_INST) is None
 
 
 def test_forged_installation_id_is_rejected(client, ctx, gh):
@@ -135,20 +158,22 @@ def test_old_unbound_installation_is_rejected(client, ctx, gh):
 
 
 def test_setup_survives_github_outage_with_error_page(client, ctx, gh):
+    token = state_from(connect(ctx))
     gh.fail_paths["/app/installations"] = 503
-    r = setup(client, NEW_INST)
+    r = setup(client, NEW_INST, state=token)
     assert r.status_code == 502 and "не отвечает" in r.text
 
 
-def test_reconfigure_bound_installation_refreshes_repos(client, ctx, gh):
+def test_setup_page_of_bound_installation_does_not_touch_chat(client, ctx, gh):
     token = state_from(connect(ctx))
     fresh_installation(gh)
     setup(client, state=token)
     gh.repos[NEW_INST] = [repo_info(NEW_REPO, name="web"), repo_info(78, name="api")]
     ctx.bot.messages.clear()
-    assert setup(client).status_code == 200
-    assert ctx.db.one("SELECT COUNT(*) n FROM repo WHERE chat_id = ?", NEW_CHAT)["n"] == 2
-    assert "team/api" in ctx.bot.messages[0][1]
+    other = state_from(connect(ctx))
+    assert setup(client, state=other).status_code == 200
+    assert ctx.db.one("SELECT COUNT(*) n FROM repo WHERE chat_id = ?", NEW_CHAT)["n"] == 1
+    assert not ctx.bot.messages
 
 
 def test_repo_followed_by_another_chat_is_skipped(client, ctx, gh):
@@ -158,53 +183,6 @@ def test_repo_followed_by_another_chat_is_skipped(client, ctx, gh):
     assert ctx.db.one("SELECT chat_id FROM repo WHERE github_repo_id = 42")["chat_id"] == CHAT
     assert ctx.db.one("SELECT chat_id FROM repo WHERE github_repo_id = ?", NEW_REPO)["chat_id"] == NEW_CHAT
     assert "Пропустил" in ctx.bot.messages[0][1]
-
-
-# ---------- /bind ----------
-
-def bind(ctx, code, chat_id=NEW_CHAT, user_id=7):
-    ctx_msg = Msg(ctx, chat_id, user_id)
-    asyncio.run(B.group_bind(ctx_msg, SimpleNamespace(args=code), ctx))
-    return ctx_msg.replies[0][0]
-
-
-def issue_code(client, ctx, gh):
-    fresh_installation(gh)
-    page = setup(client).text
-    return page.split("/bind ")[1].split("<")[0].strip()
-
-
-def test_bind_code_roundtrip(client, ctx, gh):
-    code = issue_code(client, ctx, gh)
-    assert len(code) == 6
-    assert "Подключил" in bind(ctx, code)
-    assert ctx.db.one("SELECT chat_id FROM installation WHERE installation_id = ?", NEW_INST)["chat_id"] == NEW_CHAT
-    assert "Код не подошёл" in bind(ctx, code)  # код одноразовый
-
-
-def test_bind_code_expires(client, ctx, gh):
-    code = issue_code(client, ctx, gh)
-    ctx.clock.advance(minutes=31)
-    assert "Код не подошёл" in bind(ctx, code)
-
-
-def test_bind_requires_admin_and_rate_limits_guesses(client, ctx, gh):
-    code = issue_code(client, ctx, gh)
-    assert "только администратор" in bind(ctx, code, user_id=999)
-    for _ in range(5):
-        assert "Код не подошёл" in bind(ctx, "000000")
-    assert "Слишком много" in bind(ctx, code)
-    ctx.clock.advance(minutes=11)
-    assert "Подключил" in bind(ctx, code)
-
-
-def test_bind_refuses_installation_of_another_chat(client, ctx, gh):
-    code = issue_code(client, ctx, gh)
-    with ctx.db.tx() as c:
-        c.execute("INSERT INTO chat (chat_id, owner_tg_id, name, tz, public_slug, status, created_at)"
-                  " VALUES (-5, 1, 'x', 'UTC', 'x', 'active', ?)", (START.isoformat(),))
-        c.execute("UPDATE installation SET chat_id = -5 WHERE installation_id = ?", (NEW_INST,))
-    assert "Код не подошёл" in bind(ctx, code)
 
 
 # ---------- события установки ----------
@@ -250,10 +228,12 @@ def test_installation_repositories_added_and_removed(client, ctx, gh):
     gh.repos[NEW_INST] = [repo_info(NEW_REPO, name="web"), repo_info(78, name="api")]
     r = post_event(client, "installation_repositories",
                    installation_payload("added", repositories_added=[{"id": 78}], repositories_removed=[]))
+    settle()
     assert r.status_code == 202 and ctx.db.one("SELECT name FROM repo WHERE github_repo_id = 78")["name"] == "api"
     gh.repos[NEW_INST] = [repo_info(78, name="api")]
     post_event(client, "installation_repositories",
                installation_payload("removed", repositories_added=[], repositories_removed=[{"id": NEW_REPO}]))
+    settle()
     assert ctx.db.one("SELECT 1 FROM repo WHERE github_repo_id = ?", NEW_REPO) is None
     assert "Больше не слежу" in ctx.bot.messages[-1][1]
 
@@ -264,15 +244,67 @@ def test_installation_repositories_for_unbound_installation_ignored(client, ctx)
     assert r.json() == {"status": "ignored"}
 
 
-def test_github_failure_during_event_returns_502_and_allows_redelivery(client, ctx, gh):
+def test_github_failure_during_sync_still_answers_202_and_allows_redelivery(client, ctx, gh):
     bound_chat(client, ctx, gh)
     gh.repos[NEW_INST] = [repo_info(NEW_REPO, name="web"), repo_info(78, name="api")]
     gh.fail_paths["/app/installations"] = 503
     ctx.apps["main"]._tokens.clear()
     payload = installation_payload("added", repositories_added=[{"id": 78}])
-    assert post_event(client, "installation_repositories", payload, delivery="redo").status_code == 502
+    assert post_event(client, "installation_repositories", payload, delivery="redo").status_code == 202
+    settle()
+    assert ctx.db.one("SELECT 1 FROM repo WHERE github_repo_id = 78") is None
     gh.fail_paths.clear()
     assert post_event(client, "installation_repositories", payload, delivery="redo").status_code == 202
+    settle()
+    assert ctx.db.one("SELECT 1 FROM repo WHERE github_repo_id = 78") is not None
+
+
+def test_duplicate_installation_repositories_delivery_is_not_synced_twice(client, ctx, gh):
+    bound_chat(client, ctx, gh)
+    gh.repos[NEW_INST] = [repo_info(NEW_REPO, name="web"), repo_info(78, name="api")]
+    payload = installation_payload("added", repositories_added=[{"id": 78}])
+    post_event(client, "installation_repositories", payload, delivery="once")
+    settle()
+    assert post_event(client, "installation_repositories", payload, delivery="once").json() == {"status": "duplicate"}
+
+
+def repository_event(action, repo_id=NEW_REPO, installation_id=NEW_INST):
+    return {"action": action, "repository": {"id": repo_id}, "installation": {"id": installation_id}}
+
+
+def test_repository_privatized_closes_public_page_and_claude(client, ctx, gh):
+    bound_chat(client, ctx, gh)
+    assert ctx.db.one("SELECT private FROM repo WHERE github_repo_id = ?", NEW_REPO)["private"] == 0
+    r = post_event(client, "repository", repository_event("privatized"))
+    assert r.status_code == 202
+    assert ctx.db.one("SELECT private FROM repo WHERE github_repo_id = ?", NEW_REPO)["private"] == 1
+    assert ctx.db.one("SELECT llm_mode FROM chat WHERE chat_id = ?", NEW_CHAT)["llm_mode"] == "template"
+    post_event(client, "repository", repository_event("publicized"))
+    assert ctx.db.one("SELECT private FROM repo WHERE github_repo_id = ?", NEW_REPO)["private"] == 0
+
+
+def test_repository_event_of_foreign_installation_is_ignored(client, ctx, gh):
+    bound_chat(client, ctx, gh)
+    r = post_event(client, "repository", repository_event("privatized", installation_id=12345))
+    assert r.json() == {"status": "ignored"}
+    assert ctx.db.one("SELECT private FROM repo WHERE github_repo_id = ?", NEW_REPO)["private"] == 0
+
+
+def test_attach_repos_refreshes_private_flag_of_known_repo(client, ctx, gh):
+    bound_chat(client, ctx, gh)
+    gh.repos[NEW_INST] = [{**repo_info(NEW_REPO, name="web"), "private": True}]
+    post_event(client, "installation_repositories", installation_payload("added", repositories_added=[]))
+    settle()
+    assert ctx.db.one("SELECT private FROM repo WHERE github_repo_id = ?", NEW_REPO)["private"] == 1
+    assert ctx.db.one("SELECT llm_mode FROM chat WHERE chat_id = ?", NEW_CHAT)["llm_mode"] == "template"
+
+
+def test_daily_visibility_refresh_catches_missed_webhook(client, ctx, gh):
+    bound_chat(client, ctx, gh)
+    gh.repos[NEW_INST] = [{**repo_info(NEW_REPO, name="web"), "private": True}]
+    gh.repos.setdefault(INSTALLATION, [])
+    asyncio.run(refresh_visibility(ctx))
+    assert ctx.db.one("SELECT private FROM repo WHERE github_repo_id = ?", NEW_REPO)["private"] == 1
 
 
 def test_pet_card_without_repos_points_to_connect(ctx):

@@ -30,6 +30,7 @@ from .db import Database
 from .ghapp import ROLES, GitHubApp, load_creds
 from .github import GitHub
 from .incidents import IncidentService
+from .install import refresh_visibility
 from .install import router as install_router
 from .notifier import Notifier
 from .rules import Rules
@@ -43,13 +44,14 @@ log = logging.getLogger("kodogochi")
 RETENTION = timedelta(days=30)
 LOG_RETENTION = timedelta(days=7)
 GROUP_COMMANDS = [BotCommand(command="pet", description="Как там питомец"),
+                  BotCommand(command="break", description="Демо: сломать сборку"),
+                  BotCommand(command="fix", description="Демо: починить"),
                   BotCommand(command="ask", description="Спросить про сборки и PR: /ask вопрос"),
                   BotCommand(command="digest", description="Итоги за сутки"),
                   BotCommand(command="me", description="Привязать свой логин GitHub: /me логин"),
                   BotCommand(command="help", description="Что я умею")]
 ADMIN_COMMANDS = GROUP_COMMANDS + [
     BotCommand(command="connect", description="Подключить GitHub"),
-    BotCommand(command="bind", description="Привязать установку по коду: /bind код"),
     BotCommand(command="deep", description="Разбор с ИИ: /deep on или off"),
     BotCommand(command="name", description="Назвать питомца"),
     BotCommand(command="tz", description="Часовой пояс чата"),
@@ -73,7 +75,8 @@ class Ctx:
     incidents: IncidentService | None = None
     sim: Sim | None = None
     apps: dict[str, GitHubApp] = field(default_factory=dict)
-    bind_fails: dict[int, list[datetime]] = field(default_factory=dict)
+    code_fails: dict[int, list[datetime]] = field(default_factory=dict)
+    setup_hits: dict[str, list[datetime]] = field(default_factory=dict)
     digest_asked: dict[int, datetime] = field(default_factory=dict)
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -133,7 +136,7 @@ def purge(ctx: Ctx) -> None:
         c.execute("DELETE FROM daily_quota WHERE local_date < ?", (edge[:10],))
         c.execute("DELETE FROM chat WHERE status = 'disabled' AND disabled_at < ?", (edge,))
         c.execute("DELETE FROM delivery WHERE received_at < ?", (iso(now - timedelta(days=7)),))
-        for table in ("install_state", "manifest_state", "bind_code"):
+        for table in ("install_state", "manifest_state"):
             c.execute(f"DELETE FROM {table} WHERE expires_at < ?", (iso(now),))
 
 
@@ -148,6 +151,16 @@ def backup(ctx: Ctx) -> None:
     dest.close()
     for old in sorted(folder.glob("kodogochi-v2-*.db"))[:-7]:
         old.unlink()
+
+
+# Обычная функция APScheduler гонит в потоке, а соединение SQLite одно на цикл событий:
+# корутина выполняет тело в цикле и не вклинивается в чужую транзакцию.
+async def purge_job(ctx: Ctx) -> None:
+    purge(ctx)
+
+
+async def backup_job(ctx: Ctx) -> None:
+    backup(ctx)
 
 
 async def set_menu(bot: Bot) -> None:
@@ -211,8 +224,9 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
             scheduler.add_job(demo.run_tick, "interval", seconds=settings.sim_seconds, jitter=60, args=[ctx],
                               max_instances=1, coalesce=True)
             scheduler.add_job(digest.send_due, "interval", minutes=5, args=[ctx], max_instances=1, coalesce=True)
-            scheduler.add_job(purge, "interval", hours=6, args=[ctx], max_instances=1)
-            scheduler.add_job(backup, "interval", hours=24, args=[ctx], max_instances=1)
+            scheduler.add_job(refresh_visibility, "interval", hours=24, args=[ctx], max_instances=1, coalesce=True)
+            scheduler.add_job(purge_job, "interval", hours=6, args=[ctx], max_instances=1)
+            scheduler.add_job(backup_job, "interval", hours=24, args=[ctx], max_instances=1)
             scheduler.start()
             tasks.append(asyncio.create_task(notifier_loop(ctx)))
             tasks.append(asyncio.create_task(ctx.incidents.run_forever()))

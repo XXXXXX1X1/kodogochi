@@ -1,6 +1,7 @@
 """POST /gh/app: единственный маршрут GitHub App. Подпись, лимит размера, дубли, маршрут по установке."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -22,6 +23,7 @@ from .install import attach_repos, detach_installation, set_suspended, sync_text
 
 log = logging.getLogger("kodogochi.webhook")
 router = APIRouter()
+_background: set[asyncio.Task] = set()
 
 MAX_BODY = 2 * 1024 * 1024
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -40,7 +42,7 @@ def error(status: int, code: str, message: str, request_id: str) -> JSONResponse
 
 def signature_ok(secret: str, body: bytes, header: str) -> bool:
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, header)
+    return header.isascii() and hmac.compare_digest(expected, header)
 
 
 def _login(obj: Any) -> str | None:
@@ -184,6 +186,8 @@ async def gh_app(request: Request):
     try:
         if event in ("installation", "installation_repositories"):
             return await handle_installation(ctx, event, payload, delivery, now, rid)
+        if event == "repository":
+            return handle_repository(ctx, payload, delivery, now)
         return handle_repo_event(ctx, event, payload, delivery, now, rid)
     except InvalidPayload as exc:
         return error(422, "invalid_payload", f"Проверьте формат события: {exc}", rid)
@@ -222,6 +226,35 @@ def handle_repo_event(ctx, event: str, payload: dict, delivery: str, now: dateti
     return JSONResponse({"status": "accepted"}, status_code=202)
 
 
+def handle_repository(ctx, payload: dict, delivery: str, now: datetime) -> JSONResponse:
+    repo_obj, inst_obj = payload.get("repository"), payload.get("installation")
+    action = payload.get("action")
+    if action not in ("publicized", "privatized") or not isinstance(repo_obj, dict) \
+            or not isinstance(repo_obj.get("id"), int):
+        return JSONResponse({"status": "ignored"}, status_code=200)
+    with ctx.db.tx() as c:
+        repo = c.execute("SELECT chat_id, installation_id FROM repo WHERE github_repo_id = ?",
+                         (repo_obj["id"],)).fetchone()
+        if repo is None or not isinstance(inst_obj, dict) or inst_obj.get("id") != repo["installation_id"]:
+            return JSONResponse({"status": "ignored"}, status_code=200)
+        if not claim(c, delivery, now):
+            return JSONResponse({"status": "duplicate"}, status_code=200)
+        engine.set_private(c, repo["chat_id"], repo_obj["id"], action == "privatized")
+    return JSONResponse({"status": "accepted"}, status_code=202)
+
+
+async def _sync_repos(ctx, chat_id: int, installation_id: int, delivery: str) -> None:
+    try:
+        result = await attach_repos(ctx, chat_id, installation_id)
+    except (GitHubError, httpx.HTTPError, sqlite3.Error):
+        log.exception("repository sync of installation %s failed", installation_id)
+        with ctx.db.tx() as c:  # снимаем отметку, чтобы повторная доставка из GitHub отработала
+            c.execute("DELETE FROM delivery WHERE delivery_id = ?", (delivery[:64],))
+        return
+    if result.added or result.removed or result.skipped:
+        await ctx.say(chat_id, sync_text(result))
+
+
 async def handle_installation(ctx, event: str, payload: dict, delivery: str, now: datetime,
                               rid: str) -> JSONResponse:
     inst = payload.get("installation")
@@ -242,9 +275,10 @@ async def handle_installation(ctx, event: str, payload: dict, delivery: str, now
         row = ctx.db.one("SELECT chat_id FROM installation WHERE installation_id = ?", inst_id)
         if row is None or row["chat_id"] is None:
             return JSONResponse({"status": "ignored"}, status_code=200)  # привязка подтянет репозитории сама
-        result = await attach_repos(ctx, row["chat_id"], inst_id)
-        if result.added or result.removed or result.skipped:
-            await ctx.say(row["chat_id"], sync_text(result))
+        # GitHub ждёт ответ около 10 секунд, а на синхронизацию уходит по запросу на каждый открытый PR.
+        task = asyncio.create_task(_sync_repos(ctx, row["chat_id"], inst_id, delivery))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
     with ctx.db.tx() as c:
         claim(c, delivery, now)
     return JSONResponse({"status": "accepted"}, status_code=202)
