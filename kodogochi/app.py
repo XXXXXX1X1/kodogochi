@@ -12,14 +12,15 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import (BotCommand, BotCommandScopeAllGroupChats, InlineKeyboardButton, InlineKeyboardMarkup,
+from aiogram.types import (BotCommand, BotCommandScopeAllChatAdministrators, BotCommandScopeAllGroupChats,
+                           BotCommandScopeAllPrivateChats, InlineKeyboardButton, InlineKeyboardMarkup,
                            LinkPreviewOptions)
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import bot as bot_handlers
-from . import engine
+from . import digest, engine
 from .analyst import Analyst
 from .avatars import Avatars
 from .budget import Budget
@@ -33,7 +34,6 @@ from .install import router as install_router
 from .notifier import Notifier
 from .rules import Rules
 from .settings import Settings, load_settings
-from .voice import Voice
 from .web import router as web_router
 from .webhook import router as webhook_router
 
@@ -41,12 +41,17 @@ log = logging.getLogger("kodogochi")
 RETENTION = timedelta(days=30)
 LOG_RETENTION = timedelta(days=7)
 GROUP_COMMANDS = [BotCommand(command="pet", description="Как там питомец"),
-                  BotCommand(command="connect", description="Подключить GitHub (администратор)"),
+                  BotCommand(command="ask", description="Спросить про сборки и PR: /ask вопрос"),
+                  BotCommand(command="digest", description="Итоги за сутки"),
                   BotCommand(command="me", description="Привязать свой логин GitHub: /me логин"),
-                  BotCommand(command="name", description="Назвать питомца (администратор)"),
-                  BotCommand(command="tz", description="Часовой пояс чата (администратор)"),
-                  BotCommand(command="deep", description="Разбор с ИИ: /deep on или off (администратор)"),
-                  BotCommand(command="disable", description="Отключить питомца (администратор)")]
+                  BotCommand(command="help", description="Что я умею")]
+ADMIN_COMMANDS = GROUP_COMMANDS + [
+    BotCommand(command="connect", description="Подключить GitHub"),
+    BotCommand(command="bind", description="Привязать установку по коду: /bind код"),
+    BotCommand(command="deep", description="Разбор с ИИ: /deep on или off"),
+    BotCommand(command="name", description="Назвать питомца"),
+    BotCommand(command="tz", description="Часовой пояс чата"),
+    BotCommand(command="disable", description="Отключить питомца")]
 
 
 @dataclass
@@ -57,7 +62,6 @@ class Ctx:
     db: Database
     clock: Clock
     api: GitHub
-    voice: Voice
     budget: Budget
     analyst: Analyst
     avatars: Avatars
@@ -67,6 +71,7 @@ class Ctx:
     incidents: IncidentService | None = None
     apps: dict[str, GitHubApp] = field(default_factory=dict)
     bind_fails: dict[int, list[datetime]] = field(default_factory=dict)
+    digest_asked: dict[int, datetime] = field(default_factory=dict)
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -121,6 +126,7 @@ def purge(ctx: Ctx) -> None:
         c.execute("DELETE FROM incident WHERE status = 'resolved' AND resolved_at < ?", (edge,))
         c.execute("UPDATE incident SET log_tail = NULL WHERE opened_at < ?", (iso(now - LOG_RETENTION),))
         c.execute("DELETE FROM llm_usage WHERE day < ?", (edge[:10],))
+        c.execute("DELETE FROM qa_log WHERE asked_at < ?", (iso(now - timedelta(days=2)),))
         c.execute("DELETE FROM daily_quota WHERE local_date < ?", (edge[:10],))
         c.execute("DELETE FROM chat WHERE status = 'disabled' AND disabled_at < ?", (edge,))
         c.execute("DELETE FROM delivery WHERE received_at < ?", (iso(now - timedelta(days=7)),))
@@ -141,6 +147,14 @@ def backup(ctx: Ctx) -> None:
         old.unlink()
 
 
+async def set_menu(bot: Bot) -> None:
+    """Меню команд: участникам группы только общие, администраторам ещё и настройки."""
+    await bot.set_my_commands(GROUP_COMMANDS, scope=BotCommandScopeAllGroupChats())
+    await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeAllChatAdministrators())
+    await bot.set_my_commands([BotCommand(command="help", description="Что я умею")],
+                              scope=BotCommandScopeAllPrivateChats())
+
+
 async def notifier_loop(ctx: Ctx) -> None:
     while True:
         try:
@@ -155,23 +169,21 @@ async def notifier_loop(ctx: Ctx) -> None:
 
 
 def build_ctx(settings: Settings, bot: Bot | None = None, api: GitHub | None = None,
-              voice: Voice | None = None, clock: Clock | None = None) -> Ctx:
+              clock: Clock | None = None) -> Ctx:
     db = Database(settings.db_path)
     clock = clock or Clock()
     budget = Budget(db, clock, settings.llm_daily_usd)
-    voice = voice or Voice(settings.config_dir, settings.anthropic_key, settings.llm_model, budget=budget)
     ctx = Ctx(settings=settings, rules=settings.rules(), demo_rules=settings.demo_rules(), db=db, clock=clock,
-              api=api or GitHub(), voice=voice, budget=budget,
+              api=api or GitHub(), budget=budget,
               analyst=Analyst(settings.config_dir, settings.anthropic_key, settings.llm_model, budget),
               avatars=Avatars(db, settings.static_dir / "pet"), bot=bot)
     ctx.incidents = IncidentService(ctx)
     ctx.load_apps()
 
-    async def send(chat_id: int, text: str) -> int:
-        msg = await ctx.bot.send_message(chat_id, text, link_preview_options=LinkPreviewOptions(is_disabled=True))
-        return msg.message_id
+    async def send(chat_id: int, avatar: str, text: str) -> int:
+        return (await ctx.avatars.send(ctx.bot, chat_id, avatar, text))[0]
 
-    ctx.notifier = Notifier(db, clock, ctx.rules_for, voice, send, settings.public_url)
+    ctx.notifier = Notifier(db, clock, ctx.rules_for, send, settings.public_url)
     return ctx
 
 
@@ -192,6 +204,7 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
             scheduler = AsyncIOScheduler()
             scheduler.add_job(tick_all, "interval", seconds=settings.tick_seconds, args=[ctx],
                               max_instances=1, coalesce=True)
+            scheduler.add_job(digest.send_due, "interval", minutes=5, args=[ctx], max_instances=1, coalesce=True)
             scheduler.add_job(purge, "interval", hours=6, args=[ctx], max_instances=1)
             scheduler.add_job(backup, "interval", hours=24, args=[ctx], max_instances=1)
             scheduler.start()
@@ -200,7 +213,7 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
             if ctx.bot is not None:
                 me = await ctx.bot.get_me()
                 ctx.bot_username = me.username
-                await ctx.bot.set_my_commands(GROUP_COMMANDS, scope=BotCommandScopeAllGroupChats())
+                await set_menu(ctx.bot)
                 dp = Dispatcher(ctx=ctx)
                 dp.include_router(bot_handlers.router)
                 tasks.append(asyncio.create_task(dp.start_polling(ctx.bot, handle_signals=False)))

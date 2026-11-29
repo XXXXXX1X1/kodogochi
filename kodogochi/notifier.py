@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import html
 import json
 import logging
 import secrets
@@ -18,14 +17,12 @@ from aiogram.exceptions import (TelegramAPIError, TelegramBadRequest, TelegramFo
 
 from .clock import Clock, iso
 from .db import Database, load_pet, load_pr, migrate_chat
+from .messages import compose
 from .render import person
 from .rules import Rules
-from .voice import Voice
 
 log = logging.getLogger("kodogochi.notifier")
-Sender = Callable[[int, str], Awaitable[int]]  # (chat_id, html) -> message_id
-
-THANKS = {"pr_reviewed", "pr_merged"}
+Sender = Callable[[int, str, str], Awaitable[int]]  # (chat_id, аватар, подпись в HTML) -> message_id
 
 
 def in_quiet(local: datetime, rules: Rules) -> bool:
@@ -44,9 +41,9 @@ def next_window(local: datetime, rules: Rules, next_day: bool = False) -> dateti
 
 
 class Notifier:
-    def __init__(self, db: Database, clock: Clock, rules_for: Callable[[bool], Rules], voice: Voice,
-                 send: Sender, public_url: str):
-        self.db, self.clock, self.rules_for, self.voice = db, clock, rules_for, voice
+    def __init__(self, db: Database, clock: Clock, rules_for: Callable[[bool], Rules], send: Sender,
+                 public_url: str):
+        self.db, self.clock, self.rules_for = db, clock, rules_for
         self.send, self.public_url = send, public_url
 
     def recover(self) -> None:
@@ -95,6 +92,8 @@ class Notifier:
         rules = self.rules_for(bool(team["demo"]))
         local = now.astimezone(ZoneInfo(team["tz"]))
         while batch := self._next_batch(chat_id, now):
+            text, avatar, count = self._compose(team, batch)
+            batch = batch[:count]  # остальные не влезли в подпись и уйдут следующим сообщением
             ids = [n["id"] for n in batch]
             marks = ",".join("?" * len(ids))
             if in_quiet(local, rules):
@@ -115,8 +114,7 @@ class Notifier:
             if cur.rowcount == 0:
                 self._postpone(ids, next_window(local, rules, next_day=True))
                 return
-            text = await self._compose(chat_id, team, batch)
-            if not await self._send(chat_id, local_date, ids, text, now):
+            if not await self._send(chat_id, local_date, ids, avatar, text, now):
                 return
 
     def _postpone(self, ids: list[int], until_local: datetime) -> None:
@@ -128,10 +126,11 @@ class Notifier:
         c.execute("UPDATE daily_quota SET reserved_count = reserved_count - 1"
                   " WHERE chat_id = ? AND local_date = ? AND reserved_count > 0", (chat_id, local_date))
 
-    async def _send(self, chat_id: int, local_date: str, ids: list[int], text: str, now: datetime) -> bool:
+    async def _send(self, chat_id: int, local_date: str, ids: list[int], avatar: str, text: str,
+                    now: datetime) -> bool:
         marks = ",".join("?" * len(ids))
         try:
-            message_id = await self.send(chat_id, text)
+            message_id = await self.send(chat_id, avatar, text)
         except TelegramRetryAfter as exc:
             with self.db.tx() as c:
                 self._release(c, chat_id, local_date)
@@ -172,36 +171,7 @@ class Notifier:
     def mention(self, chat_id: int, login: str) -> str:
         return person(login, self.db.member(chat_id, login))
 
-    async def _compose(self, chat_id: int, team, batch: list) -> str:
-        pet = self.db.one("SELECT health, mood FROM pet WHERE chat_id = ?", chat_id)
-        events = []
-        for n in batch:
-            facts = json.loads(n["facts"])
-            events.append({"kind": n["kind"], **{k: facts[k] for k in ("red_days", "pr_wait_hours") if k in facts},
-                           "person": facts.get("person")})
-        text, _ = await self.voice.compose(team["name"], [{k: v for k, v in e.items() if k != "person"}
-                                                          for e in events], pet["health"], pet["mood"])
-        lines = [html.escape(text)]
-        lines += self._address(chat_id, events)
-        if any(e["kind"] == "died" for e in events):
-            lines.append(f'<a href="{self.public_url}/p/{team["public_slug"]}">Страница памяти</a>')
-        return "\n".join(lines)
-
-    def _address(self, chat_id: int, events: list[dict]) -> list[str]:
-        call, thanks, authors = [], [], []
-        for e in events:
-            person = e["person"]
-            if not person:
-                continue
-            target = thanks if e["kind"] in THANKS else call if e["kind"] == "pr_overdue" else authors
-            name = self.mention(chat_id, person)
-            if name not in target:
-                target.append(name)
-        lines = []
-        if call:
-            lines.append("Зову: " + ", ".join(call) + " и всю команду 🙏")
-        if authors:
-            lines.append("Кто в курсе: " + ", ".join(authors))
-        if thanks:
-            lines.append("Спасибо: " + ", ".join(thanks) + " ❤️")
-        return lines
+    def _compose(self, team, batch: list) -> tuple[str, str, int]:
+        events = [(n["kind"], json.loads(n["facts"])) for n in batch]
+        url = f"{self.public_url}/p/{team['public_slug']}"
+        return compose(events, team["name"], lambda login: self.mention(team["chat_id"], login), url)

@@ -12,7 +12,12 @@ from kodogochi.clock import parse
 from .conftest import CHAT
 
 
+DEFAULTS = {"friday_push": {"branch": "main", "sha": "abc1234", "local_time": "19:05", "repo": "team/project"},
+            "fell_asleep": {"days": 7, "repos": ["team/project"]}, "died": {"red_days": 5}}
+
+
 def add(ctx, kind, key, **facts):
+    facts = {**DEFAULTS.get(kind, {}), **facts}
     with ctx.db.tx() as c:
         engine.record(c, CHAT, [R.Effect(kind, key, facts=facts, person=facts.pop("person", None))], ctx.clock.now())
 
@@ -38,7 +43,8 @@ def test_pending_events_merge_into_one_message(ctx):
     run(ctx)
     assert len(ctx.sender.sent) == 1 and statuses(ctx) == ["sent", "sent"]
     text = ctx.sender.sent[0][1]
-    assert "friday_push + fell_asleep" in text and "Кто в курсе: bob" in text
+    assert "в пятницу вечером (19:05)" in text and "от bob" in text and "уже 7 сут. в team/project" in text
+    assert ctx.sender.avatars == ["panic"]  # самое важное событие пачки выбирает картинку
     assert quota(ctx) == 1
 
 
@@ -74,8 +80,8 @@ def test_death_and_revival_delivered_separately_in_order(ctx):
     add(ctx, "died", "d1", red_days=5)
     add(ctx, "friday_push", "f1")
     run(ctx)
-    assert [t.split("\n")[0] for _, t in ctx.sender.sent] == ["died", "friday_push"]
-    assert "Страница памяти" in ctx.sender.sent[0][1]
+    assert ctx.sender.avatars == ["dead", "panic"]
+    assert "Здесь покоится Бублик" in ctx.sender.sent[0][1] and "Страница памяти" in ctx.sender.sent[0][1]
 
 
 def test_retry_after_releases_slot(ctx):

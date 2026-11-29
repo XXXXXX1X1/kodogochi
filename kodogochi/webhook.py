@@ -63,6 +63,10 @@ def parse_ts(value: Any) -> datetime:
     raise InvalidPayload("неверная дата")
 
 
+def _title(pr: dict) -> str:
+    return " ".join(str(pr.get("title") or "").split())[:100]
+
+
 def normalize(event: str, p: dict, now: datetime) -> dict | None:
     """Полезные поля события репозитория. None — тип или действие не поддерживаются."""
     try:
@@ -102,7 +106,7 @@ def normalize(event: str, p: dict, now: datetime) -> dict | None:
             pr = p["pull_request"]
             return {"type": "pr", "action": p["action"], "number": _int(pr["number"]),
                     "author": _login(pr["user"]) or "unknown", "draft": bool(pr.get("draft", False)),
-                    "created_at": parse_ts(pr["created_at"]),
+                    "title": _title(pr), "created_at": parse_ts(pr["created_at"]),
                     "merged": bool(pr.get("merged", False)), "merger": _login(pr.get("merged_by"))}
         if event == "pull_request_review":
             if p.get("action") != "submitted":
@@ -113,13 +117,13 @@ def normalize(event: str, p: dict, now: datetime) -> dict | None:
                 raise InvalidPayload("нет автора ревью")
             return {"type": "review", "number": _int(pr["number"]), "reviewer": reviewer,
                     "author": _login(pr["user"]) or "unknown", "draft": bool(pr.get("draft", False)),
-                    "created_at": parse_ts(pr["created_at"])}
+                    "title": _title(pr), "created_at": parse_ts(pr["created_at"])}
     except (KeyError, TypeError, AttributeError) as exc:
         raise InvalidPayload(str(exc)) from exc
     return None
 
 
-PRIVATE_FIELDS = {"commit_subject", "commit_author"}
+PRIVATE_FIELDS = {"commit_subject", "commit_author", "title"}
 
 
 def minimal(ev: dict) -> str:

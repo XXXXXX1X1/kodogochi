@@ -1,4 +1,4 @@
-"""Telegram-бот: /connect, /bind, /pet, /me, /name, /tz, /disable.
+"""Telegram-бот: /connect, /bind, /pet, /ask, /digest, /help, /me, /name, /tz, /deep, /disable.
 
 В группе бот в режиме приватности и видит только команды и ответы на свои сообщения.
 Подключение репозиториев идёт без личного чата: кнопка из /connect ведёт на установку GitHub App.
@@ -11,6 +11,7 @@ import logging
 import re
 import secrets
 import sqlite3
+from datetime import timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -21,10 +22,13 @@ from aiogram.types import (CallbackQuery, ChatMemberUpdated, InlineKeyboardButto
                            LinkPreviewOptions, Message)
 
 from .art import avatar_for_view
+from . import qa
 from .clock import iso
+from .digest import send_digest
 from .db import load_open_prs, load_pet, migrate_chat
 from .github import GitHubError
 from .install import SetupError, bind_by_code, create_state, install_url, sync_text
+from .render import CAPTION_LIMIT, duration, shorten
 from .rules import pr_waiting, view
 
 log = logging.getLogger("kodogochi.bot")
@@ -35,6 +39,25 @@ LOGIN_RE = re.compile(r"^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$", re.I)
 CODE_RE = re.compile(r"^\d{6}$")
 VIEW_TEXT = {"dead": "умер 🪦", "sleeping": "спит 😴", "sick": "болеет 🤒", "sad": "грустит 😔", "ok": "бодр 😊"}
 GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
+DIGEST_COOLDOWN = timedelta(minutes=1)
+
+HELP = """<b>Кодогочи</b>: слежу за сборками и PR в GitHub. Упала сборка — разберу лог и коммиты и скажу, что сломалось, \
+чей коммит и что делать. Починили — поправлю то же сообщение.
+
+<b>Всем</b>
+/pet — как там питомец: здоровье, красные сборки, PR без ревью
+/ask вопрос — спросить меня про сборки и PR (или просто ответьте на моё сообщение)
+/digest — итоги за сутки
+/me логин — привязать свой логин GitHub, чтобы я звал вас по имени
+/help — эта подсказка
+
+<b>Администратору группы</b>
+/connect — подключить репозитории GitHub
+/bind код — привязать установку, если страница показала шестизначный код
+/deep on или /deep off — разбор с ИИ (для приватных репозиториев выключен по умолчанию)
+/name имя — назвать питомца
+/tz пояс — часовой пояс чата, например /tz Asia/Novosibirsk
+/disable — отключить питомца"""
 
 
 def kb(*rows: list[InlineKeyboardButton]) -> InlineKeyboardMarkup:
@@ -63,39 +86,52 @@ def ensure_chat(ctx, chat_id: int, owner_tg_id: int) -> None:
 
 
 def pet_card(ctx, chat_id: int) -> tuple[str, InlineKeyboardMarkup | None, str | None]:
-    """Подпись карточки, кнопки и имя аватара (None: рисовать нечего)."""
+    """Подпись карточки, кнопки и имя аватара (None: рисовать нечего). Длинные списки сокращаются до 1024 знаков."""
     chat = ctx.db.one("SELECT * FROM chat WHERE chat_id = ?", chat_id)
     if chat is None or chat["status"] == "disabled":
         return ("Питомца здесь пока нет. Администратор группы может завести его командой /connect.", None, None)
-    repos = ctx.db.all("SELECT owner, name FROM repo WHERE chat_id = ? ORDER BY owner, name", chat_id)
+    repos = ctx.db.all("SELECT github_repo_id, owner, name FROM repo WHERE chat_id = ? ORDER BY owner, name", chat_id)
     if not repos:
         return (f"{html.escape(chat['name'])} ещё ничего не видит: репозитории не подключены. "
                 "Администратор группы может подключить их командой /connect.", None, None)
     pet = load_pet(ctx.db.conn, chat_id)
     state = view(pet)
-    lines = [f"<b>{html.escape(chat['name'])}</b> · {VIEW_TEXT[state]}",
-             f"Здоровье {bar(pet.health)} {pet.health}/100",
-             f"Настроение {bar(pet.mood)} {pet.mood}/100"]
-    incidents = ctx.db.all(
-        "SELECT i.workflow_name, r.owner, r.name, i.analysis FROM incident i JOIN repo r ON r.github_repo_id = i.repo_id"
-        " WHERE i.chat_id = ? AND i.status = 'open' ORDER BY i.opened_at", chat_id)
-    if incidents:
-        lines.append(f"Открытые инциденты: {len(incidents)}")
-        for i in incidents[:3]:
-            headline = json.loads(i["analysis"])["headline"] if i["analysis"] else "разбираюсь"
-            lines.append(f"• {html.escape(i['owner'] + '/' + i['name'])}, {html.escape(i['workflow_name'])}: "
-                         f"{html.escape(headline)}")
-    elif pet.ci_state == "red":
-        lines.append("Сборка красная")
-    waiting = sum(1 for pr in load_open_prs(ctx.db.conn, chat_id) if pr_waiting(pr))
-    if waiting:
-        lines.append(f"PR без ревью: {waiting}")
-    lines.append("Слежу за: " + ", ".join(html.escape(f"{r['owner']}/{r['name']}") for r in repos))
-    if chat["delivery_blocked"]:
-        lines.append("⚠️ Бот не смог написать в чат — проверьте его права.")
+    names = {r["github_repo_id"]: f"{r['owner']}/{r['name']}" for r in repos}
+    now = ctx.clock.now()
+    incidents = ctx.db.all("SELECT repo_id, workflow_name, analysis FROM incident WHERE chat_id = ? AND status = 'open'"
+                           " ORDER BY opened_at", chat_id)
+    waiting = sorted((pr for pr in load_open_prs(ctx.db.conn, chat_id) if pr_waiting(pr)),
+                     key=lambda pr: pr.eligible_since)
     url = f"{ctx.settings.public_url}/p/{chat['public_slug']}"
-    return ("\n".join(lines), kb([InlineKeyboardButton(text="Страница", url=url),
-                                 InlineKeyboardButton(text="Ссылка на бейдж", callback_data="badge")]),
+
+    def build(shown: int) -> str:
+        lines = [f"<b>{html.escape(chat['name'])}</b> · {VIEW_TEXT[state]}",
+                 f"Здоровье {bar(pet.health)} {pet.health}/100",
+                 f"Настроение {bar(pet.mood)} {pet.mood}/100"]
+        if incidents:
+            lines.append(f"Открытые инциденты: {len(incidents)}")
+            for i in incidents[:shown]:
+                headline = json.loads(i["analysis"])["headline"] if i["analysis"] else "разбираюсь"
+                lines.append(f"• {html.escape(names[i['repo_id']])}, {html.escape(i['workflow_name'])}: "
+                             f"{html.escape(shorten(headline, 80))}")
+        elif pet.ci_state == "red":
+            lines.append("Сборка красная")
+        if waiting:
+            lines.append(f"PR без ревью: {len(waiting)}")
+            for pr in waiting[:shown]:
+                hours = int((now - pr.eligible_since).total_seconds() // 3600)
+                title = f" «{html.escape(shorten(pr.title, 40))}»" if pr.title else ""
+                lines.append(f"• #{pr.number}{title} ({html.escape(pr.author)}), ждёт {duration(hours * 60)}")
+        if shown:
+            lines.append("Слежу за: " + ", ".join(html.escape(n) for n in list(names.values())[:5])
+                         + (f" и ещё {len(names) - 5}" if len(names) > 5 else ""))
+        if chat["delivery_blocked"]:
+            lines.append("⚠️ Бот не смог написать в чат — проверьте его права.")
+        return "\n".join(lines)
+
+    text = next((t for t in map(build, (3, 2, 1, 0)) if len(t) <= CAPTION_LIMIT), build(0))
+    return (text, kb([InlineKeyboardButton(text="Страница", url=url),
+                      InlineKeyboardButton(text="Ссылка на бейдж", callback_data="badge")]),
             avatar_for_view(state, pet.health))
 
 
@@ -115,7 +151,12 @@ def unblock(ctx, chat_id: int) -> None:
 async def group_start(message: Message, ctx):
     unblock(ctx, message.chat.id)
     await message.reply("Я Кодогочи, питомец команды. Слежу за сборками и PR в GitHub и объясняю, что сломалось. "
-                        "Администратор группы подключает репозитории командой /connect.")
+                        "Администратор группы подключает репозитории командой /connect, все команды: /help.")
+
+
+@router.message(Command("help"))
+async def show_help(message: Message):
+    await message.answer(HELP, link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
 @router.message(Command("connect"), F.chat.type.in_(GROUPS))
@@ -169,6 +210,54 @@ async def group_pet(message: Message, ctx):
         await message.answer(text, reply_markup=markup)
         return
     await ctx.avatars.send(message.bot, message.chat.id, avatar, text, markup)
+
+
+async def ask_agent(message: Message, ctx, question: str, incident_id: int | None = None) -> None:
+    chat = ctx.db.one("SELECT * FROM chat WHERE chat_id = ? AND status = 'active'", message.chat.id)
+    if chat is None:
+        await message.reply("Сначала подключите GitHub: /connect")
+    elif not question.strip():
+        await message.reply("Напишите вопрос после команды, например: /ask что упало в последней сборке?")
+    else:
+        await message.reply(await qa.answer(ctx, chat, message.from_user.id, question, incident_id))
+
+
+def incident_of(ctx, message: Message) -> int | None:
+    """Инцидент, на сообщение которого ответили: вопрос «а почему так?» понятен без номера."""
+    target = message.reply_to_message
+    row = target and ctx.db.one("SELECT id FROM incident WHERE chat_id = ? AND tg_message_id = ?", message.chat.id,
+                                target.message_id)
+    return row["id"] if row else None
+
+
+@router.message(Command("ask"), F.chat.type.in_(GROUPS))
+async def group_ask(message: Message, command: CommandObject, ctx):
+    await ask_agent(message, ctx, command.args or "", incident_of(ctx, message))
+
+
+def replies_to_bot(message: Message) -> bool:
+    target = message.reply_to_message
+    return target is not None and target.from_user is not None and target.from_user.id == message.bot.id
+
+
+@router.message(F.chat.type.in_(GROUPS), F.text, ~F.text.startswith("/"), F.func(replies_to_bot))
+async def reply_to_bot(message: Message, ctx):
+    await ask_agent(message, ctx, message.text, incident_of(ctx, message))
+
+
+@router.message(Command("digest"), F.chat.type.in_(GROUPS))
+async def group_digest(message: Message, ctx):
+    chat = ctx.db.one("SELECT * FROM chat WHERE chat_id = ? AND status = 'active'", message.chat.id)
+    if chat is None:
+        await message.reply("Сначала подключите GitHub: /connect")
+        return
+    now = ctx.clock.now()
+    last = ctx.digest_asked.get(chat["chat_id"])
+    if last is not None and now - last < DIGEST_COOLDOWN:
+        await message.reply("Только что присылал сводку, она выше. Подождите минуту.")
+        return
+    ctx.digest_asked[chat["chat_id"]] = now
+    await send_digest(ctx, chat)
 
 
 @router.message(Command("deep"), F.chat.type.in_(GROUPS))

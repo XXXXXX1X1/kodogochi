@@ -135,14 +135,6 @@ def test_budget_resets_next_day(ctx):
     assert not ctx.budget.exhausted()
 
 
-def test_voice_stops_calling_model_when_budget_exhausted(ctx):
-    from kodogochi.voice import Voice
-    ctx.budget.daily_usd = 0
-    voice = Voice(ROOT / "config", None, "m", client=FakeClaude("Привет, я питомец"), budget=ctx.budget)
-    text, source = asyncio.run(voice.compose("Бублик", [{"kind": "friday_push"}], 100, 100))
-    assert source == "template" and voice.client.requests == []
-
-
 def test_summarize_fix_phrase_and_fallbacks(ctx):
     a = analyst(ctx, "Вернули вычитание скидки в apply_discount.")
     ictx = make_ctx()
@@ -183,9 +175,3 @@ def test_real_sdk_builds_expected_http_request(ctx):
     assert body["system"][0]["cache_control"] == {"type": "ephemeral"} and body["max_tokens"] == 4000
     assert ctx.db.one("SELECT in_tok FROM llm_usage")["in_tok"] == 1200
 
-
-def test_voice_usage_is_accounted(ctx):
-    from kodogochi.voice import Voice
-    voice = Voice(ROOT / "config", None, "m", client=FakeClaude("Привет, я питомец и я рад"), budget=ctx.budget)
-    asyncio.run(voice.compose("Бублик", [{"kind": "friday_push"}], 100, 100))
-    assert ctx.db.one("SELECT out_tok FROM llm_usage WHERE kind = 'voice'")["out_tok"] == 500

@@ -49,7 +49,7 @@ class Ref:
         return f'<a href="{E(self.url, quote=True)}">{short}</a>' if self.url else f"<code>{short}</code>"
 
     def titled(self, with_author: bool = True) -> str:
-        subject = f" «{E(_short(self.subject, 60))}»" if self.subject else ""
+        subject = f" «{E(shorten(self.subject, 60))}»" if self.subject else ""
         return f"{self.link()}{subject}" + (f" ({self.author})" if with_author else "")
 
 
@@ -92,7 +92,7 @@ class Card:
     markup: InlineKeyboardMarkup | None
 
 
-def _short(text: str, limit: int) -> str:
+def shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
@@ -136,10 +136,10 @@ def _where(v: View, location: str | None) -> str | None:
 
 def _analysis_body(v: View, level: int) -> list[str]:
     a = v.analysis
-    lines = [f"<b>{E(a['headline'])}</b>", E(_short(a["what_broke"], 200 if level >= 4 else 300))]
+    lines = [f"<b>{E(a['headline'])}</b>", E(shorten(a["what_broke"], 200 if level >= 4 else 300))]
     lines.append(_where(v, a.get("where")) or "")
     lines.append("")
-    why = _short(a["why"], 160 if level >= 3 else 300)
+    why = shorten(a["why"], 160 if level >= 3 else 300)
     lines.append(f"Почему: {E(why)}")
     if v.culprit is not None:
         reason = "" if level >= 3 or not a["culprit_reason"] else f": {E(a['culprit_reason'])}"
@@ -148,11 +148,11 @@ def _analysis_body(v: View, level: int) -> list[str]:
         lines.append("Среди последних коммитов причины нет: похоже, дело не в свежих правках.")
     if a["flaky_suspected"]:
         lines.append("🎲 Похоже на флак: сначала просто перезапустите сборку.")
-    lines.append(f"Что делать: {E(_short(a['fix'], 180 if level >= 4 else 300))}")
+    lines.append(f"Что делать: {E(shorten(a['fix'], 180 if level >= 4 else 300))}")
     if a["verify"]:
         lines.append(f"Проверить: <code>{E(a['verify'])}</code>")
     if a["evidence"] and level < 2:
-        lines.append(f"В логе: <code>{E(_short(a['evidence'], 90 if level >= 1 else 200))}</code>")
+        lines.append(f"В логе: <code>{E(shorten(a['evidence'], 90 if level >= 1 else 200))}</code>")
     lines.append(f"Уверенность: {CONFIDENCE[a['confidence']]}")
     return lines
 
@@ -166,7 +166,7 @@ def _template_body(v: View, level: int) -> list[str]:
     if v.location:
         lines.append(f"Где: <code>{E(v.location)}</code>")
     if v.error_line:
-        lines.append(f"Первая ошибка в логе: <code>{E(_short(v.error_line, 90 if level >= 1 else 200))}</code>")
+        lines.append(f"Первая ошибка в логе: <code>{E(shorten(v.error_line, 90 if level >= 1 else 200))}</code>")
     if v.recent and level < 3:
         lines.append("Последние коммиты: " + ", ".join(r.titled() for r in v.recent[-3:]))
     return lines
@@ -201,7 +201,7 @@ def open_card(v: View) -> Card:
             break
     else:
         text = "\n".join([_header(v), _meta(v), "",
-                          f"<b>{E(_short((v.analysis or {}).get('headline') or v.error_line or 'Сборка упала', 120))}</b>"])
+                          f"<b>{E(shorten((v.analysis or {}).get('headline') or v.error_line or 'Сборка упала', 120))}</b>"])
     unsure = v.analysis is None or v.analysis["confidence"] == "low" or v.analysis["flaky_suspected"]
     avatar = avatar_for_incident(dead=v.dead, health=v.health, attempts=v.attempts, unsure=unsure)
     return Card(text, avatar, keyboard(v))

@@ -117,6 +117,7 @@ def test_review_gives_bonus_once_and_stops_penalty():
     eff = R.apply_review(pet, p, "bob", T0 + timedelta(hours=50), RULES)
     assert kinds(eff) == ["pr_reviewed"] and eff[0].helper == "bob" and eff[0].notify
     assert pet.mood == 80  # 80 − 10 + 10
+    assert eff[0].facts["pr_wait_hours"] == 50  # для текста «ждал»
     assert R.apply_review(pet, p, "carol", T0 + timedelta(hours=51), RULES) == []
     assert R.tick_prs(pet, [p], T0 + timedelta(days=5), RULES) == []
 
@@ -165,7 +166,9 @@ def friday(h, m, s=0):
 def test_friday_boundary():
     pet = R.Pet()
     assert R.apply_push(pet, "main", "main", False, "a" * 40, "bob", friday(18, 0), RULES) == []
-    assert kinds(R.apply_push(pet, "main", "main", False, "b" * 40, "bob", friday(18, 0, 1), RULES)) == ["friday_push"]
+    effects = R.apply_push(pet, "main", "main", False, "b" * 40, "bob", friday(18, 0, 1), RULES)
+    assert kinds(effects) == ["friday_push"]
+    assert effects[0].facts == {"branch": "main", "sha": "bbbbbbb", "local_time": "18:00"}
     assert R.apply_push(pet, "feature", "main", False, "c" * 40, "bob", friday(20, 0), RULES) == []
     assert R.apply_push(pet, "main", "main", True, "0" * 40, "bob", friday(20, 0), RULES) == []
     thursday = datetime(2026, 11, 26, 20, 0, tzinfo=NSK)
@@ -175,7 +178,8 @@ def test_friday_boundary():
 def test_sleep_after_seven_days_and_wake_on_push():
     pet = R.Pet()
     assert R.tick_sleep(pet, T0, T0 + timedelta(days=6, hours=23), RULES) == []
-    assert kinds(R.tick_sleep(pet, T0, T0 + timedelta(days=7), RULES)) == ["fell_asleep"]
+    asleep = R.tick_sleep(pet, T0, T0 + timedelta(days=7, hours=5), RULES)
+    assert kinds(asleep) == ["fell_asleep"] and asleep[0].facts == {"days": 7}
     assert R.tick_sleep(pet, T0, T0 + timedelta(days=8), RULES) == []
     assert R.view(pet) == "sleeping"
     woke = R.apply_push(pet, "feature", "main", False, "e" * 40, "bob", friday(10, 0), RULES)

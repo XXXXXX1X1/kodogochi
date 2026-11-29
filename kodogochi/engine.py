@@ -40,6 +40,23 @@ def _norm_login(login: str | None) -> str | None:
     return login.lower() if login else None
 
 
+def _context_facts(c: sqlite3.Connection, chat_id: int, e: R.Effect) -> dict:
+    """Подробности для текста в чате: репозиторий, PR (название, автор, ссылка), список репозиториев при спячке."""
+    out: dict = {}
+    repo = c.execute("SELECT owner, name FROM repo WHERE github_repo_id = ?", (e.facts.get("repo_id"),)).fetchone()
+    if repo:
+        out["repo"] = f"{repo['owner']}/{repo['name']}"
+    if repo and "pr_number" in e.facts:
+        pr = load_pr(c, e.facts["repo_id"], e.facts["pr_number"])
+        out["pr_url"] = f"https://github.com/{out['repo']}/pull/{e.facts['pr_number']}"
+        if pr:
+            out["pr_title"], out["pr_author"] = pr.title, pr.author
+    if e.kind == "fell_asleep":
+        rows = c.execute("SELECT owner, name FROM repo WHERE chat_id = ? ORDER BY owner, name", (chat_id,))
+        out["repos"] = [f"{r['owner']}/{r['name']}" for r in rows]
+    return out
+
+
 def record(c: sqlite3.Connection, chat_id: int, effects: list[R.Effect], now: datetime,
            event_id: int | None = None, origin: str = "rule", notify: bool = True) -> int:
     """Журнал и очередь для переходов. Возвращает число новых записей журнала."""
@@ -62,7 +79,8 @@ def record(c: sqlite3.Connection, chat_id: int, effects: list[R.Effect], now: da
              _norm_login(e.helper)))
         written += cur.rowcount
         if notify and e.notify:
-            facts = {**e.facts, "health": pet.health, "mood": pet.mood, "person": _norm_login(e.person)}
+            facts = {**e.facts, **_context_facts(c, chat_id, e), "health": pet.health, "mood": pet.mood,
+                     "person": _norm_login(e.person)}
             if pet.red_since:
                 facts.setdefault("red_days", R.full_days(pet.red_since, now))
             ttl = PRIORITY_TTL if e.priority else NORMAL_TTL
@@ -108,6 +126,7 @@ def process_event(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, e
 
     elif kind == "pr":
         pr = load_pr(c, repo_id, ev["number"]) or R.PR(repo_id, ev["number"], ev["author"], ev["created_at"])
+        pr.title = ev["title"] or pr.title
         if ev["action"] == "closed":
             effects = R.apply_pr_closed(pet, pr, ev["merged"], ev["merger"], now, rules)
         else:
@@ -116,12 +135,14 @@ def process_event(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, e
 
     elif kind == "review":
         pr = load_pr(c, repo_id, ev["number"]) or R.PR(repo_id, ev["number"], ev["author"], ev["created_at"],
-                                                       draft=ev["draft"])
+                                                       draft=ev["draft"], title=ev["title"])
         if pr.state == "open" and pr.eligible_since is None and not pr.draft and not pr.credited:
             pr.eligible_since = pr.opened_at
         effects = R.apply_review(pet, pr, ev["reviewer"], now, rules)
         save_pr(c, chat_id, pr, now)
 
+    for e in effects:
+        e.facts.setdefault("repo_id", repo_id)
     save_pet(c, chat_id, pet, now)
     record(c, chat_id, effects, now, event_id=event_id)
 
@@ -148,7 +169,8 @@ def add_repo(c: sqlite3.Connection, chat_id: int, installation_id: int, info: di
         pr = load_pr(c, repo_id, p["number"])
         if pr is not None:
             continue
-        pr = R.PR(repo_id, p["number"], p["author"].lower(), p["created_at"], credited=p["reviewed"])
+        pr = R.PR(repo_id, p["number"], p["author"].lower(), p["created_at"], credited=p["reviewed"],
+                  title=p["title"])
         R.pr_open_event(pr, "opened", p["draft"], now)
         save_pr(c, chat_id, pr, now)
 

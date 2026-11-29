@@ -48,6 +48,7 @@ def active_team(ctx, slug: str):
 async def healthz(request: Request):
     ctx = request.app.state.ctx
     return JSONResponse({"status": "ok", "last_webhook_at": ctx.db.meta("last_webhook_at"),
+                         "llm_ok": ctx.analyst.blocked(True) is None,
                          "apps": {role: role in ctx.apps for role in ROLES}})
 
 

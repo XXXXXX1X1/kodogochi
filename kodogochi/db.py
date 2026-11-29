@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS chat (
     llm_mode TEXT NOT NULL DEFAULT 'full' CHECK (llm_mode IN ('full', 'template')),
     created_at TEXT NOT NULL,
     delivery_blocked INTEGER NOT NULL DEFAULT 0,
-    disabled_at TEXT
+    disabled_at TEXT,
+    digest_date TEXT
 );
 
 -- Установка GitHub App; chat_id пуст, пока её не привязали к чату.
@@ -177,6 +178,14 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     PRIMARY KEY (day, kind)
 );
 
+-- Вопросы агенту: по ним считаются лимиты на человека и на чат.
+CREATE TABLE IF NOT EXISTS qa_log (
+    chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    tg_user_id INTEGER NOT NULL,
+    asked_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS qa_by_chat ON qa_log (chat_id, asked_at);
+
 CREATE TABLE IF NOT EXISTS member (
     chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
     tg_user_id INTEGER NOT NULL,
@@ -193,6 +202,7 @@ CREATE TABLE IF NOT EXISTS pull_request (
     number INTEGER NOT NULL,
     chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
     author_login TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
     opened_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
@@ -351,7 +361,8 @@ def save_flow(c: sqlite3.Connection, repo_id: int, workflow_id: int, name: str, 
 
 
 def _row_to_pr(r: sqlite3.Row) -> PR:
-    return PR(repo_id=r["repo_id"], number=r["number"], author=r["author_login"], opened_at=parse(r["opened_at"]),
+    return PR(repo_id=r["repo_id"], number=r["number"], author=r["author_login"], title=r["title"],
+              opened_at=parse(r["opened_at"]),
               state=r["state"], draft=bool(r["draft"]), eligible_since=parse(r["eligible_since"]),
               first_review_at=parse(r["first_review_at"]), last_penalty_day=r["last_penalty_day"],
               credited=bool(r["credited"]), closed_at=parse(r["closed_at"]))
@@ -370,15 +381,15 @@ def load_open_prs(c: sqlite3.Connection, chat_id: int) -> list[PR]:
 
 def save_pr(c: sqlite3.Connection, chat_id: int, pr: PR, now: datetime) -> None:
     c.execute(
-        """INSERT INTO pull_request (repo_id, number, chat_id, author_login, opened_at, updated_at, state, draft,
-               first_review_at, eligible_since, last_penalty_day, credited, closed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (repo_id, number) DO UPDATE SET author_login=excluded.author_login,
+        """INSERT INTO pull_request (repo_id, number, chat_id, author_login, title, opened_at, updated_at, state,
+               draft, first_review_at, eligible_since, last_penalty_day, credited, closed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (repo_id, number) DO UPDATE SET author_login=excluded.author_login, title=excluded.title,
                updated_at=excluded.updated_at, state=excluded.state, draft=excluded.draft,
                first_review_at=excluded.first_review_at, eligible_since=excluded.eligible_since,
                last_penalty_day=excluded.last_penalty_day, credited=excluded.credited,
                closed_at=excluded.closed_at""",
-        (pr.repo_id, pr.number, chat_id, pr.author, iso(pr.opened_at), iso(now), pr.state, int(pr.draft),
+        (pr.repo_id, pr.number, chat_id, pr.author, pr.title, iso(pr.opened_at), iso(now), pr.state, int(pr.draft),
          iso(pr.first_review_at), iso(pr.eligible_since), pr.last_penalty_day, int(pr.credited),
          iso(pr.closed_at)))
 

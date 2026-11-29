@@ -1,81 +1,10 @@
-import asyncio
 from datetime import timedelta
-from types import SimpleNamespace
-
-import anthropic
 
 from kodogochi import engine
 from kodogochi.db import load_pet
 from kodogochi.db import migrate_chat
-from kodogochi.settings import ROOT
-from kodogochi.voice import Voice, acceptable
 
 from .conftest import CHAT, START, ci, make_chat, post_event, pr_event, review
-
-
-# ---------- голос ----------
-
-class FakeMessages:
-    def __init__(self, behaviour):
-        self.behaviour = behaviour
-        self.requests = []
-
-    async def create(self, **kw):
-        self.requests.append(kw)
-        if self.behaviour == "timeout":
-            raise anthropic.APITimeoutError(request=None)
-        if self.behaviour == "slow":
-            await asyncio.sleep(30)
-        text, stop = self.behaviour
-        return SimpleNamespace(stop_reason=stop, content=[SimpleNamespace(type="text", text=text)])
-
-
-def voice(behaviour):
-    client = SimpleNamespace(beta=SimpleNamespace(messages=FakeMessages(behaviour)))
-    return Voice(ROOT / "config", None, "claude-opus-5-5", client=client), client.beta.messages
-
-
-def compose(v, events):
-    return asyncio.run(v.compose("Бублик", events, 80, 90))
-
-
-def test_good_reply_used_and_no_names_sent():
-    v, m = voice(("Ой, я заболел! Помогите починить сборку 🤒", "end_turn"))
-    text, source = compose(v, [{"kind": "friday_push"}])
-    assert source == "llm" and "заболел" in text
-    sent = m.requests[0]["messages"][0]["content"]
-    assert "person" not in sent and m.requests[0]["model"] == "claude-opus-5-5"
-
-
-def test_timeout_and_refusal_fall_back_to_template():
-    v, _ = voice("timeout")
-    text, source = compose(v, [{"kind": "died", "red_days": 5}])
-    assert source == "template" and "Здесь покоится Бублик" in text and "5 суток" in text
-    v, _ = voice(("нет", "refusal"))
-    assert compose(v, [{"kind": "pr_merged"}])[1] == "template"
-
-
-def test_invalid_replies_rejected():
-    assert not acceptable("Посмотрите https://evil.example", 240)
-    assert not acceptable("<b>жирный</b> текст", 240)
-    assert not acceptable("а" * 241, 240)
-    assert not acceptable("Это bob виноват", 240)
-    assert not acceptable("English only reply", 240)
-    assert acceptable("Сборка снова зелёная. Спасибо за помощь!", 240)
-    v, _ = voice(("@bob почини!", "end_turn"))
-    assert compose(v, [{"kind": "friday_push"}])[1] == "template"
-
-
-def test_slow_model_times_out(monkeypatch):
-    monkeypatch.setattr("kodogochi.voice.TIMEOUT", 0.05)
-    v, _ = voice("slow")
-    assert compose(v, [{"kind": "fell_asleep"}])[1] == "template"
-
-
-def test_template_merges_several_events():
-    v = Voice(ROOT / "config", None, "m")
-    text, source = compose(v, [{"kind": "pr_overdue", "pr_wait_hours": 50}, {"kind": "friday_push"}])
-    assert source == "template" and len(text.split("\n")) == 2
 
 
 # ---------- страница и бейдж ----------
@@ -126,7 +55,8 @@ def test_badge_svg_and_404s(client, ctx):
 
 def test_landing_and_healthz(client, ctx):
     health = client.get("/healthz").json()
-    assert health == {"status": "ok", "last_webhook_at": None, "apps": {"main": True, "demo": False}}
+    assert health == {"status": "ok", "last_webhook_at": None, "llm_ok": False,
+                      "apps": {"main": True, "demo": False}}
     post_event(client, "ping", {"zen": "hi"})
     assert client.get("/healthz").json()["last_webhook_at"] is not None
     page = client.get("/").text
@@ -163,7 +93,7 @@ def test_page_badge_image_uses_absolute_path(client):
 def test_initial_import_does_not_notify_old_overdue_pr(ctx):
     info = {"id": 88, "name": "old", "owner": {"login": "team"}, "private": False, "default_branch": "main"}
     prs = [{"number": 4, "author": "Alice", "draft": False, "created_at": START - timedelta(days=5),
-            "reviewed": False}]
+            "reviewed": False, "title": "Старый PR"}]
     with ctx.db.tx() as c:
         engine.add_repo(c, CHAT, 900, info, prs, ctx.clock.now())
         engine.tick_team(c, CHAT, ctx.clock.now(), ctx.rules, notify=False)

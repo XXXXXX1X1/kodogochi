@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .budget import Budget
 from .context import IncidentContext
-from .voice import STOP_WORDS
 
 log = logging.getLogger("kodogochi.analyst")
 
@@ -28,6 +27,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_TOKENS = 4000
 SUMMARY_MAX_TOKENS = 1500  # Opus 5.5 всегда думает, мышление тоже идёт в max_tokens
 CONFIDENCE = ("low", "medium", "high")
+STOP_WORDS = ("виноват", "дурак", "идиот", "тупой", "тупая", "бездар", "позор", "лузер")
 URL = re.compile(r"https?://|www\.|t\.me", re.I)
 TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 CYRILLIC = re.compile(r"[а-яё]", re.I)
@@ -81,7 +81,7 @@ def _cut(text: str, limit: int) -> str:
     return text[:limit - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
 
 
-def _prose(text: str, field: str, limit: int, required: bool) -> str:
+def prose(text: str, field: str, limit: int, required: bool) -> str:
     text = norm(text).strip()
     lower = text.lower()
     if not text:
@@ -102,7 +102,7 @@ def _single_line(text: str, limit: int) -> str:
 
 def validate(a: Analysis, ictx: IncidentContext) -> Analysis:
     """Проверки кодом. Выдуманные SHA и цитаты не проходят, уверенность за ними понижается."""
-    fields = {f: _prose(getattr(a, f), f, limit, required=f != "culprit_reason") for f, limit in LIMITS.items()}
+    fields = {f: prose(getattr(a, f), f, limit, required=f != "culprit_reason") for f, limit in LIMITS.items()}
     confidence = a.confidence
 
     culprit = None
@@ -128,7 +128,7 @@ def validate(a: Analysis, ictx: IncidentContext) -> Analysis:
                     flaky_suspected=a.flaky_suspected or a.category == "flaky", **fields)
 
 
-def _data(text: str) -> str:
+def neutralize(text: str) -> str:
     """Данные не должны закрывать тег и притворяться инструкцией."""
     return text.replace("<untrusted_data", "<untrusted-data").replace("</untrusted_data", "</untrusted-data")
 
@@ -148,41 +148,50 @@ def build_prompt(ictx: IncidentContext, repo: str, workflow: str, branch: str, h
         parts.append("\nАннотации GitHub:")
         parts += [f"{a['path']}:{a['line']}: {a['message']}" for a in ictx.annotations]
     parts.append("\nЛог упавшего шага:\n" + (ictx.log if ictx.log_available else "(лог недоступен)"))
-    return f"<untrusted_data>\n{_data(chr(10).join(parts))}\n</untrusted_data>"
+    return f"<untrusted_data>\n{neutralize(chr(10).join(parts))}\n</untrusted_data>"
 
 
 class Analyst:
     def __init__(self, config_dir: Path, api_key: str | None, model: str, budget: Budget, client=None):
         self.system = (config_dir / "prompts" / "analyst.txt").read_text(encoding="utf-8")
         self.changed_system = (config_dir / "prompts" / "changed.txt").read_text(encoding="utf-8")
+        self.qa_system = (config_dir / "prompts" / "qa.txt").read_text(encoding="utf-8")
+        self.digest_system = (config_dir / "prompts" / "digest.txt").read_text(encoding="utf-8")
         self.model, self.budget = model, budget
         self.client = client or (anthropic.AsyncAnthropic(api_key=api_key, timeout=TIMEOUT, max_retries=1)
                                  if api_key else None)
         self._slots = asyncio.Semaphore(3)  # одновременных запросов к модели
 
-    def _blocked(self, allowed: bool) -> str | None:
+    def blocked(self, allowed: bool) -> str | None:
         if not allowed:
             return "private"
         if self.client is None:
             return "unavailable"
         return "budget" if self.budget.exhausted() else None
 
-    async def _ask(self, kind: str, system: str, content: str, max_tokens: int, schema: dict | None) -> str:
-        output = {"effort": "low", **({"format": {"type": "json_schema", "schema": schema}} if schema else {})}
+    async def call(self, kind: str, system: str, messages: list, max_tokens: int, output: dict | None = None,
+                   tools: list | None = None):
+        """Один запрос к модели: очередь, таймаут, учёт токенов в бюджете. Сбои API и таймаут уходят вызывающему."""
+        config = {"effort": "low", **({"format": {"type": "json_schema", "schema": output}} if output else {})}
+        extra = {"tools": tools, "tool_choice": {"type": "auto"}} if tools else {}
         async with self._slots:
             response = await asyncio.wait_for(self.client.beta.messages.create(
                 model=self.model, max_tokens=max_tokens,
                 system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-                messages=[{"role": "user", "content": content}], output_config=output,
-                betas=[FALLBACK_BETA], fallbacks="default"), TIMEOUT)
+                messages=messages, output_config=config, betas=[FALLBACK_BETA], fallbacks="default", **extra),
+                TIMEOUT)
         self.budget.record(kind, response.usage)
+        return response
+
+    async def _ask(self, kind: str, system: str, content: str, max_tokens: int, schema: dict | None) -> str:
+        response = await self.call(kind, system, [{"role": "user", "content": content}], max_tokens, schema)
         if response.stop_reason != "end_turn":
             raise Rejected(f"stop_reason={response.stop_reason}")  # refusal или обрыв по длине
         return "".join(b.text for b in response.content if b.type == "text")
 
     async def analyze(self, ictx: IncidentContext, *, repo: str, workflow: str, branch: str, head_sha: str,
                       attempts: int, allowed: bool) -> Outcome:
-        if (note := self._blocked(allowed)) is not None:
+        if (note := self.blocked(allowed)) is not None:
             return Outcome(None, note)
         if not (ictx.log or ictx.commits or ictx.annotations):
             return Outcome(None, "nodata")  # модели нечего читать, платить за догадки незачем
@@ -200,16 +209,34 @@ class Analyst:
 
     async def summarize_fix(self, subject: str, ictx: IncidentContext, *, allowed: bool) -> str | None:
         """Одна фраза «что изменилось» по диффу починки; None — взять сообщение коммита."""
-        if self._blocked(allowed) is not None:
+        if self.blocked(allowed) is not None:
             return None
         diff = "\n".join(f"файл {f.name} ({f.status}):\n{f.patch}" for c in ictx.commits for f in c.files)
-        content = _data(f"<untrusted_data>\nСообщение коммита: {subject}\n{diff}\n</untrusted_data>")
+        content = "<untrusted_data>\n" + neutralize(f"Сообщение коммита: {subject}\n{diff}") + "\n</untrusted_data>"
         try:
             text = await self._ask("changed", self.changed_system, content, SUMMARY_MAX_TOKENS, None)
-            return _prose(text.strip().strip('"«»').rstrip("."), "phrase", PHRASE_LIMIT, required=True)
+            return prose(text.strip().strip('"«»').rstrip("."), "phrase", PHRASE_LIMIT, required=True)
         except (anthropic.APIError, asyncio.TimeoutError) as exc:
             log.warning("fix summary unavailable: %s", type(exc).__name__)
         except Rejected as exc:
             log.warning("fix summary rejected: %s", exc)
         return None
 
+
+    async def summarize_digest(self, stats: dict, *, allowed: bool) -> str | None:
+        """Одна фраза-вывод по суточным цифрам; None — отправить дайджест без неё. Числа в фразе обязаны быть из stats."""
+        if self.blocked(allowed) is not None:
+            return None
+        content = "<untrusted_data>\n" + neutralize(json.dumps(stats, ensure_ascii=False)) + "\n</untrusted_data>"
+        try:
+            text = await self._ask("digest", self.digest_system, content, SUMMARY_MAX_TOKENS, None)
+            phrase = prose(text.strip().strip('"«»'), "digest", PHRASE_LIMIT, required=True)
+            known = set(re.findall(r"\d+", json.dumps(stats)))
+            if not set(re.findall(r"\d+", phrase)) <= known:
+                raise Rejected("digest: числа не из данных")
+            return phrase
+        except (anthropic.APIError, asyncio.TimeoutError) as exc:
+            log.warning("digest phrase unavailable: %s", type(exc).__name__)
+        except Rejected as exc:
+            log.warning("digest phrase rejected: %s", exc)
+        return None

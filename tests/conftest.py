@@ -123,24 +123,17 @@ class FakeGitHub:
         return httpx.Response(404, json={"message": f"unexpected {path}"})
 
 
-class FakeVoice:
-    def __init__(self):
-        self.calls = []
-
-    async def compose(self, pet_name, events, health, mood):
-        self.calls.append(events)
-        return " + ".join(e["kind"] for e in events), "template"
-
-
 class FakeSender:
     def __init__(self):
-        self.sent = []
+        self.sent = []      # (chat_id, подпись)
+        self.avatars = []   # аватар каждого сообщения
         self.error = None
 
-    async def __call__(self, chat_id, text):
+    async def __call__(self, chat_id, avatar, text):
         if self.error is not None:
             raise self.error
         self.sent.append((chat_id, text))
+        self.avatars.append(avatar)
         return len(self.sent)
 
 
@@ -155,6 +148,7 @@ class FakeBot:
         self.history: list[tuple[str, int, str, str | None]] = []  # (метод, message_id, подпись, аватар)
         self.fail: dict[str, Exception] = {}  # имя метода -> ошибка при следующем вызове
         self.admins: set[int] = {7}
+        self.menus: list[tuple[list[str], str]] = []  # (команды, область) для каждого set_my_commands
         self.session = SimpleNamespace(close=self._close)
         self._ids = 100
 
@@ -208,6 +202,9 @@ class FakeBot:
         self.posted[message_id].update(caption=text, markup=reply_markup)
         self.history.append(("edit_message_text", message_id, text, None))
 
+    async def set_my_commands(self, commands, scope=None):
+        self.menus.append(([c.command for c in commands], type(scope).__name__))
+
     async def get_chat_member(self, chat_id, user_id):
         return SimpleNamespace(status="administrator" if user_id in self.admins else "member")
 
@@ -224,7 +221,7 @@ def ctx(tmp_path, gh):
                                               "webhook_secret": WH_SECRET, "client_id": "Iv1.x"})
     clock = ManualClock(START)
     api = GitHub(transport=httpx.MockTransport(gh.handler))
-    c = build_ctx(settings, bot=FakeBot(), api=api, clock=clock, voice=FakeVoice())
+    c = build_ctx(settings, bot=FakeBot(), api=api, clock=clock)
     c.sender = FakeSender()
     c.notifier.send = c.sender
     c.slept = []

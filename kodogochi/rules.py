@@ -80,6 +80,7 @@ class PR:
     last_penalty_day: int = 0
     credited: bool = False
     closed_at: datetime | None = None
+    title: str = ""
 
 
 @dataclass
@@ -228,11 +229,14 @@ def _credit(pet: Pet, pr: PR, kind: str, helper: str | None, now: datetime,
     if pr.credited:
         return []
     was_overdue = pr.last_penalty_day > 0
+    facts = {"repo_id": pr.repo_id, "pr_number": pr.number}
+    if pr.eligible_since is not None:
+        facts["pr_wait_hours"] = int((now - pr.eligible_since).total_seconds() // 3600)
     pr.credited = True
     pr.first_review_at = pr.first_review_at or now
     pet.mood = clamp(pet.mood + rules.mood_step)
-    return [Effect(kind, f"credit:{pr.repo_id}:{pr.number}", helper=helper, person=helper,
-                   facts={"repo_id": pr.repo_id, "pr_number": pr.number}, notify=was_overdue)]
+    return [Effect(kind, f"credit:{pr.repo_id}:{pr.number}", helper=helper, person=helper, facts=facts,
+                   notify=was_overdue)]
 
 
 def apply_review(pet: Pet, pr: PR, reviewer: str, now: datetime, rules: Rules) -> list[Effect]:
@@ -263,7 +267,8 @@ def apply_push(pet: Pet, branch: str, default_branch: str, deleted: bool, after:
         effects.append(Effect("woke", f"woke:{after}", notify=False))
     if (branch == default_branch and local_time.weekday() == 4
             and local_time.time() > rules.friday_after_t):
-        effects.append(Effect("friday_push", f"friday:{branch}:{after}", person=pusher))
+        effects.append(Effect("friday_push", f"friday:{branch}:{after}", person=pusher,
+                              facts={"branch": branch, "sha": after[:7], "local_time": f"{local_time:%H:%M}"}))
     return effects
 
 
@@ -271,7 +276,8 @@ def tick_sleep(pet: Pet, last_push_at: datetime, now: datetime, rules: Rules) ->
     if pet.sleeping or now - last_push_at < timedelta(days=rules.sleep_after_days):
         return []
     pet.sleeping = True
-    return [Effect("fell_asleep", f"sleep:{last_push_at.isoformat()}")]
+    return [Effect("fell_asleep", f"sleep:{last_push_at.isoformat()}",
+                   facts={"days": full_days(last_push_at, now)})]
 
 
 def tick(pet: Pet, prs: list[PR], last_push_at: datetime, now: datetime, rules: Rules) -> list[Effect]:

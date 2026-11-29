@@ -118,6 +118,7 @@ async def open_prs(ctx, token: str, owner: str, name: str) -> list[dict]:
         reviewed = any(r.get("submitted_at") and (r.get("user") or {}).get("login", "").lower() != author.lower()
                        for r in reviews)
         result.append({"number": p["number"], "author": author, "draft": bool(p.get("draft")),
+                       "title": " ".join(str(p.get("title") or "").split())[:100],
                        "created_at": parse(p["created_at"]), "reviewed": reviewed})
     return result
 
