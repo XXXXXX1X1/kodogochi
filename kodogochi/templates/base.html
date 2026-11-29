@@ -33,7 +33,7 @@
 <div class="wrap">
   <header class="top">
     <a class="logo" href="/">🐣 Кодогочи</a>
-    <a class="btn" href="/start">Завести питомца</a>
+    {% block cta %}<a class="btn" href="/start">Завести питомца</a>{% endblock %}
   </header>
   {% block body %}{% endblock %}
   <footer>Кодогочи: питомец команды, который болеет от проблем репозитория GitHub.</footer>

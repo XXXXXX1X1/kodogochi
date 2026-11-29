@@ -24,6 +24,7 @@ router = APIRouter()
 
 SESSION_TTL = timedelta(hours=24)
 SID_RE = re.compile(r"^[\w-]{1,64}$")
+COOKIE = "kg_setup"
 BUTTON_LIMIT = 3  # приветствий и примеров на сессию
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 EXAMPLE_NOTE = "<i>Пример: так выглядит разбор настоящей поломки.</i>"
@@ -95,11 +96,20 @@ def _back(sid: str, note: str | None = None) -> RedirectResponse:
 # ---------- страницы ----------
 
 @router.get("/start")
-async def start(request: Request):
+async def start(request: Request, new: str = ""):
+    """Повторное «Завести питомца» в том же браузере продолжает начатый мастер: иначе человек теряет прогресс
+    и путается в вкладках. Новый мастер явно: /start?new=1."""
     ctx = request.app.state.ctx
+    current = find_session(ctx, request.cookies.get(COOKIE, "")) if not new else None
+    if current is not None and snapshot(ctx, current)["step"] < 4:
+        return RedirectResponse(f"/setup/{current['sid']}", status_code=303, headers=NO_STORE)
     if setup_throttled(ctx, "wizard:" + (request.client.host if request.client else "")):
         return page_error(request, 429, "Слишком много запросов. Подождите несколько минут.")
-    return RedirectResponse(f"/setup/{create_session(ctx)}", status_code=303, headers=NO_STORE)
+    sid = create_session(ctx)
+    response = RedirectResponse(f"/setup/{sid}", status_code=303, headers=NO_STORE)
+    response.set_cookie(COOKIE, sid, max_age=int(SESSION_TTL.total_seconds()), httponly=True, secure=request.url.scheme == "https",
+                        samesite="lax", path="/")
+    return response
 
 
 @router.get("/setup/{sid}", response_class=HTMLResponse)

@@ -35,7 +35,7 @@ def start_in_group(ctx, payload, **kw):
 
 
 def new_session(client, name=None):
-    sid = client.get("/start", follow_redirects=False).headers["location"].removeprefix("/setup/")
+    sid = client.get("/start?new=1", follow_redirects=False).headers["location"].removeprefix("/setup/")
     if name:
         client.post(f"/setup/{sid}/name", content=f"name={name}", follow_redirects=False)
     return sid
@@ -192,7 +192,7 @@ def test_payload_survives_bot_mention(ctx, client):
 def test_unknown_and_expired_sid_give_friendly_404(client, ctx):
     for path in ("/setup/nope", "/setup/" + "x" * 200):
         r = client.get(path)
-        assert r.status_code == 404 and 'href="/start"' in r.text
+        assert r.status_code == 404 and 'href="/start?new=1"' in r.text
     sid = new_session(client)
     ctx.clock.advance(hours=25)
     r = client.get(f"/setup/{sid}")
@@ -283,5 +283,16 @@ def test_landing_has_two_big_actions_and_connect_as_alternative(client, ctx):
 
 
 def test_start_is_throttled_per_address(client):
-    codes = [client.get("/start", follow_redirects=False).status_code for _ in range(22)]
+    codes = [client.get("/start?new=1", follow_redirects=False).status_code for _ in range(22)]
     assert codes[:20] == [303] * 20 and codes[20:] == [429, 429]
+
+
+def test_start_again_in_same_browser_resumes_unfinished_wizard(client, ctx):
+    first = client.get("/start", follow_redirects=False).headers["location"]
+    assert client.get("/start", follow_redirects=False).headers["location"] == first
+    assert client.get("/start?new=1", follow_redirects=False).headers["location"] != first
+
+
+def test_wizard_page_has_no_header_button_that_restarts(client, ctx):
+    sid = new_session(client)
+    assert 'href="/start">Завести питомца' not in client.get(f"/setup/{sid}").text

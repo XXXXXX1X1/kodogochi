@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Завести питомца - Кодогочи{% endblock %}
+{% block cta %}{% endblock %}
 {% block head %}
 <meta name="referrer" content="no-referrer">
 <style>
@@ -38,7 +39,7 @@
 <section class="card">
   <h1>Эта страница подключения не найдена</h1>
   <p>Ссылка устарела (она живёт сутки) или набрана с ошибкой. Ничего страшного, начни заново: это займёт пару минут.</p>
-  <a class="btn" href="/start">Начать заново</a>
+  <a class="btn" href="/start?new=1">Начать заново</a>
 </section>
 {% else %}
 <div id="wz" data-sid="{{ sid }}" data-sig="{{ s.sig }}" data-step="{{ s.step }}">
@@ -175,6 +176,7 @@
       .catch(function () {});
   }
   setInterval(poll, 2000);
+  document.addEventListener("visibilitychange", poll);  // вернулся из Telegram или GitHub: обновить сразу
 })();
 </script>
 {% endif %}
