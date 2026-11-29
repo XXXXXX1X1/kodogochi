@@ -11,7 +11,7 @@ from datetime import datetime, time, timedelta
 DAY = timedelta(days=1)
 RED_CONCLUSIONS = {"failure", "timed_out"}
 GREEN_CONCLUSIONS = {"success"}
-PRIORITY_KINDS = {"died", "revived"}
+PRIORITY_KINDS = {"died"}
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,7 @@ class Flow:
     run_attempt: int | None = None
     red_since: datetime | None = None
     red_actor: str | None = None
+    flaky: bool = False  # красный, но помечен командой как флак: здоровье не страдает
 
 
 @dataclass
@@ -88,7 +89,7 @@ class Effect:
     helper: str | None = None  # кто «лечил»: попадает в список на странице
     person: str | None = None  # к кому обратиться в чате
     facts: dict = field(default_factory=dict)
-    notify: bool = True
+    notify: bool = True  # False: переход виден в журнале, а сообщение в чате пишет инцидент
 
     @property
     def priority(self) -> int:
@@ -136,14 +137,15 @@ def apply_run(flow: Flow, conclusion: str, run_number: int, run_attempt: int,
 
 
 def sync_ci(pet: Pet, flows: list[Flow], key: str, actor: str | None) -> list[Effect]:
-    """Питомец болеет, пока красен любой workflow; здоровье считается по самому раннему красному."""
-    reds = sorted((f for f in flows if f.state == "red" and f.red_since), key=lambda f: f.red_since)
+    """Питомец болеет, пока красен любой workflow; здоровье считается по самому раннему красному.
+    Красные, помеченные флаком, не в счёт: если остались только они, питомец здоров."""
+    reds = sorted((f for f in flows if f.state == "red" and f.red_since and not f.flaky), key=lambda f: f.red_since)
     if reds:
         if pet.ci_state == "red":
             pet.red_since, pet.red_actor = reds[0].red_since, reds[0].red_actor
             return []
         pet.ci_state, pet.red_since, pet.red_actor = "red", reds[0].red_since, reds[0].red_actor
-        return [Effect("ci_failed", f"ci:{key}", person=actor)]
+        return [Effect("ci_failed", f"ci:{key}", person=actor, notify=False)]
     if pet.ci_state != "red":
         if any(f.state == "green" for f in flows):
             pet.ci_state = "green"
@@ -151,7 +153,7 @@ def sync_ci(pet: Pet, flows: list[Flow], key: str, actor: str | None) -> list[Ef
     was_dead = pet.dead
     pet.ci_state, pet.red_since, pet.red_actor = "green", None, None
     pet.health, pet.dead = 100, False
-    return [Effect("revived" if was_dead else "ci_fixed", f"ci:{key}", helper=actor, person=actor)]
+    return [Effect("revived" if was_dead else "ci_fixed", f"ci:{key}", helper=actor, person=actor, notify=False)]
 
 
 def tick_health(pet: Pet, now: datetime, rules: Rules) -> list[Effect]:

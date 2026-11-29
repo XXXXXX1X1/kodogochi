@@ -106,6 +106,77 @@ CREATE TABLE IF NOT EXISTS ci_flow (
     PRIMARY KEY (repo_id, workflow_id)
 );
 
+-- Успешные запуски на ветке по умолчанию: от них считаем «последнюю зелёную» для сравнения коммитов.
+CREATE TABLE IF NOT EXISTS run (
+    repo_id INTEGER NOT NULL REFERENCES repo (github_repo_id) ON DELETE CASCADE,
+    workflow_id INTEGER NOT NULL,
+    run_number INTEGER NOT NULL,
+    run_attempt INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    PRIMARY KEY (repo_id, workflow_id, run_number, run_attempt)
+);
+
+-- Инцидент: workflow красный на ветке по умолчанию. rev растёт при каждом изменении, shown_rev — что уже
+-- показано в Telegram; разница значит «сообщение надо переписать».
+CREATE TABLE IF NOT EXISTS incident (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    repo_id INTEGER NOT NULL REFERENCES repo (github_repo_id) ON DELETE CASCADE,
+    workflow_id INTEGER NOT NULL,
+    workflow_name TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'resolved')),
+    opened_at TEXT NOT NULL,
+    resolved_at TEXT,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    run_id INTEGER NOT NULL,
+    run_number INTEGER NOT NULL,
+    run_attempt INTEGER NOT NULL,
+    run_url TEXT,
+    head_sha TEXT NOT NULL,
+    job_name TEXT,
+    failed_step TEXT,
+    category TEXT,
+    analysis TEXT,
+    analysis_note TEXT,
+    analyzed_key TEXT,
+    analyses INTEGER NOT NULL DEFAULT 0,
+    facts TEXT,
+    log_tail TEXT,
+    culprit_sha TEXT,
+    culprit_author TEXT,
+    culprit_subject TEXT,
+    fix_sha TEXT,
+    fix_author TEXT,
+    fix_subject TEXT,
+    fix_rerun INTEGER NOT NULL DEFAULT 0,
+    fix_run_attempt INTEGER,
+    fix_resolved INTEGER NOT NULL DEFAULT 0,
+    revived INTEGER NOT NULL DEFAULT 0,
+    changed_text TEXT,
+    changed_sent INTEGER NOT NULL DEFAULT 0,
+    fixing_by TEXT,
+    flaky INTEGER NOT NULL DEFAULT 0,
+    suppressed INTEGER NOT NULL DEFAULT 0,
+    tg_message_id INTEGER,
+    has_photo INTEGER NOT NULL DEFAULT 0,
+    avatar TEXT,
+    rev INTEGER NOT NULL DEFAULT 1,
+    shown_rev INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS incident_open ON incident (repo_id, workflow_id) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS incident_by_chat ON incident (chat_id, opened_at);
+CREATE INDEX IF NOT EXISTS incident_dirty ON incident (shown_rev, rev);
+
+CREATE TABLE IF NOT EXISTS llm_usage (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    in_tok INTEGER NOT NULL DEFAULT 0,
+    out_tok INTEGER NOT NULL DEFAULT 0,
+    usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, kind)
+);
+
 CREATE TABLE IF NOT EXISTS member (
     chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
     tg_user_id INTEGER NOT NULL,
@@ -223,6 +294,10 @@ class Database:
         row = self.one("SELECT value FROM meta WHERE key = ?", key)
         return row["value"] if row else None
 
+    def member(self, chat_id: int, login: str) -> sqlite3.Row | None:
+        return self.one("SELECT tg_user_id, alias FROM member WHERE chat_id = ? AND github_login_norm = ?",
+                        chat_id, login.lower())
+
     def close(self) -> None:
         self.conn.close()
 
@@ -245,9 +320,9 @@ def save_pet(c: sqlite3.Connection, chat_id: int, pet: Pet, now: datetime) -> No
          int(pet.dead), iso(pet.mood_anchor_at), iso(now), chat_id))
 
 
-def _row_to_flow(r: sqlite3.Row) -> Flow:
+def _row_to_flow(r: sqlite3.Row, flaky: bool = False) -> Flow:
     return Flow(state=r["state"], run_number=r["run_number"], run_attempt=r["run_attempt"],
-                red_since=parse(r["red_since"]), red_actor=r["red_actor"])
+                red_since=parse(r["red_since"]), red_actor=r["red_actor"], flaky=flaky)
 
 
 def load_flow(c: sqlite3.Connection, repo_id: int, workflow_id: int) -> Flow:
@@ -256,9 +331,12 @@ def load_flow(c: sqlite3.Connection, repo_id: int, workflow_id: int) -> Flow:
 
 
 def load_chat_flows(c: sqlite3.Connection, chat_id: int) -> list[Flow]:
-    rows = c.execute("SELECT f.* FROM ci_flow f JOIN repo r ON r.github_repo_id = f.repo_id WHERE r.chat_id = ?",
-                     (chat_id,)).fetchall()
-    return [_row_to_flow(r) for r in rows]
+    """Флаки: красный workflow с открытым инцидентом, помеченным «флак», здоровье не уменьшает."""
+    rows = c.execute(
+        "SELECT f.*, EXISTS (SELECT 1 FROM incident i WHERE i.repo_id = f.repo_id AND i.workflow_id = f.workflow_id"
+        " AND i.status = 'open' AND i.flaky = 1) AS flaky FROM ci_flow f"
+        " JOIN repo r ON r.github_repo_id = f.repo_id WHERE r.chat_id = ?", (chat_id,)).fetchall()
+    return [_row_to_flow(r, bool(r["flaky"])) for r in rows]
 
 
 def save_flow(c: sqlite3.Connection, repo_id: int, workflow_id: int, name: str, flow: Flow) -> None:

@@ -55,6 +55,13 @@ class FakeGitHub:
         self.conversions: dict[str, dict] = {}
         self.tokens_issued = 0
         self.fail_paths: dict[str, int] = {}
+        self.jobs: dict[int, list[dict]] = {}          # run_id -> jobs
+        self.logs: dict[int, str] = {}                 # job_id -> текст лога
+        self.log_status: dict[int, int] = {}           # job_id -> код ошибки вместо лога
+        self.annotations: dict[int, list[dict]] = {}   # job_id -> аннотации
+        self.commits: dict[str, dict] = {}             # sha -> коммит целиком
+        self.compares: dict[str, dict] = {}            # "base...head" -> ответ сравнения
+        self.green: dict[int, str] = {}                # workflow_id -> head_sha последнего зелёного (запасной REST)
 
     def add_installation(self, installation_id=INSTALLATION, created_at="2026-11-23T02:55:00Z", account="team",
                          repos=None):
@@ -79,6 +86,27 @@ class FakeGitHub:
             jwt.decode(token, PUB, algorithms=["RS256"], options={"verify_exp": False, "verify_iat": False})
             self.tokens_issued += 1
             return httpx.Response(201, json={"token": f"ghs_{m.group(1)}_{self.tokens_issued}"})
+        if request.url.host == "logs.test":
+            assert "authorization" not in request.headers  # ссылка на лог не должна получать токен GitHub
+            return httpx.Response(200, text=self.logs[int(path.rsplit("/", 1)[1])])
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/actions/runs/(\d+)/jobs", path):
+            return httpx.Response(200, json={"jobs": self.jobs.get(int(m.group(1)), [])})
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/actions/jobs/(\d+)/logs", path):
+            job_id = int(m.group(1))
+            if job_id in self.log_status:
+                return httpx.Response(self.log_status[job_id], json={"message": "gone"})
+            return httpx.Response(302, headers={"location": f"https://logs.test/job/{job_id}"})
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/check-runs/(\d+)/annotations", path):
+            return httpx.Response(200, json=self.annotations.get(int(m.group(1)), []))
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/compare/(.+)", path):
+            data = self.compares.get(m.group(1))
+            return httpx.Response(200, json=data) if data else httpx.Response(404, json={"message": "Not Found"})
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/commits/(\w+)", path):
+            data = self.commits.get(m.group(1))
+            return httpx.Response(200, json=data) if data else httpx.Response(404, json={"message": "Not Found"})
+        if m := re.fullmatch(r"/repos/[^/]+/[^/]+/actions/workflows/(\d+)/runs", path):
+            sha_ = self.green.get(int(m.group(1)))
+            return httpx.Response(200, json={"workflow_runs": [{"head_sha": sha_}] if sha_ else []})
         if path == "/installation/repositories":
             installation_id = int(token.split("_")[1])
             page, per_page = int(request.url.params["page"]), int(request.url.params["per_page"])
@@ -117,17 +145,68 @@ class FakeSender:
 
 
 class FakeBot:
+    """Telegram: простые сообщения в messages, фото и их правки в posted (message_id -> текущее состояние)."""
+
     def __init__(self):
         self.messages: list[tuple[int, str]] = []
+        self.replies: list[dict] = []
+        self.posted: dict[int, dict] = {}
+        self.calls: list[str] = []
+        self.history: list[tuple[str, int, str, str | None]] = []  # (метод, message_id, подпись, аватар)
+        self.fail: dict[str, Exception] = {}  # имя метода -> ошибка при следующем вызове
         self.admins: set[int] = {7}
         self.session = SimpleNamespace(close=self._close)
+        self._ids = 100
 
     async def _close(self):
         pass
 
-    async def send_message(self, chat_id, text, **kwargs):
+    def _maybe_fail(self, name):
+        self.calls.append(name)
+        if name in self.fail:
+            raise self.fail.pop(name)
+
+    def _next(self):
+        self._ids += 1
+        return self._ids
+
+    async def send_message(self, chat_id, text, reply_to_message_id=None, **kwargs):
+        self._maybe_fail("send_message")
+        mid = self._next()
         self.messages.append((chat_id, text))
-        return SimpleNamespace(message_id=len(self.messages))
+        if reply_to_message_id is not None:
+            self.replies.append({"chat_id": chat_id, "text": text, "reply_to": reply_to_message_id})
+        else:
+            self.posted[mid] = {"caption": text, "avatar": None, "photo": False, "markup": kwargs.get("reply_markup")}
+        return SimpleNamespace(message_id=mid)
+
+    async def send_photo(self, chat_id, photo, caption=None, reply_markup=None, **kwargs):
+        self._maybe_fail("send_photo")
+        mid = self._next()
+        name = getattr(photo, "path", None)
+        avatar = name.stem if name is not None else photo
+        self.posted[mid] = {"chat_id": chat_id, "caption": caption, "avatar": avatar, "photo": True,
+                            "markup": reply_markup}
+        self.history.append(("send_photo", mid, caption, avatar))
+        return SimpleNamespace(message_id=mid, photo=[SimpleNamespace(file_id=f"fid-{avatar}")])
+
+    async def edit_message_media(self, media, chat_id, message_id, reply_markup=None, **kwargs):
+        self._maybe_fail("edit_message_media")
+        name = getattr(media.media, "path", None)
+        avatar = name.stem if name is not None else media.media.removeprefix("fid-")
+        self.posted[message_id].update(caption=media.caption, avatar=avatar, markup=reply_markup)
+        self.history.append(("edit_message_media", message_id, media.caption, avatar))
+        return SimpleNamespace(message_id=message_id, photo=[SimpleNamespace(file_id=f"fid-{avatar}")])
+
+    async def edit_message_caption(self, chat_id, message_id, caption, reply_markup=None, **kwargs):
+        self._maybe_fail("edit_message_caption")
+        self.posted[message_id].update(caption=caption, markup=reply_markup)
+        self.history.append(("edit_message_caption", message_id, caption, None))
+
+    async def edit_message_text(self, text, chat_id, message_id, reply_markup=None, **kwargs):
+        self._maybe_fail("edit_message_text")
+        self.posted[message_id].update(caption=text, markup=reply_markup)
+        self.history.append(("edit_message_text", message_id, text, None))
 
     async def get_chat_member(self, chat_id, user_id):
         return SimpleNamespace(status="administrator" if user_id in self.admins else "member")
@@ -148,6 +227,13 @@ def ctx(tmp_path, gh):
     c = build_ctx(settings, bot=FakeBot(), api=api, clock=clock, voice=FakeVoice())
     c.sender = FakeSender()
     c.notifier.send = c.sender
+    c.slept = []
+
+    async def nap(seconds):  # пауза между правками: время тестов идёт по ManualClock
+        c.slept.append(seconds)
+        clock.advance(seconds=seconds)
+
+    c.incidents.sleep = nap
     make_chat(c)
     yield c
     c.db.close()
@@ -204,10 +290,17 @@ def push(after="a" * 40, branch="main", deleted=False, sender="octocat", repo_id
     return p
 
 
+def sha(n) -> str:
+    return f"{n:x}".rjust(40, "0")
+
+
 def ci(conclusion, run_number, attempt=1, actor="octocat", branch="main", workflow_id=555, repo_id=REPO_ID,
-       run_event="push"):
+       run_event="push", head_sha=None, subject="msg", author="Octo Cat"):
     return {**_base(repo_id), "action": "completed",
-            "workflow_run": {"workflow_id": workflow_id, "name": f"wf{workflow_id}", "head_branch": branch,
+            "workflow_run": {"id": run_number * 100 + attempt, "workflow_id": workflow_id, "name": f"wf{workflow_id}",
+                             "head_branch": branch, "head_sha": head_sha or sha(run_number),
+                             "html_url": f"https://github.com/team/project/actions/runs/{run_number * 100 + attempt}",
+                             "head_commit": {"message": subject + "\n\nbody", "author": {"name": author}},
                              "run_number": run_number, "run_attempt": attempt, "conclusion": conclusion,
                              "actor": {"login": actor}, "event": run_event}}
 

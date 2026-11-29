@@ -64,17 +64,17 @@ def test_quiet_hours_postpone_until_nine(ctx):
     assert len(ctx.sender.sent) == 1
 
 
-def test_stale_ci_failed_is_dropped(ctx):
-    add(ctx, "ci_failed", "ci:1:1")  # сборка в фикстуре зелёная
+def test_stale_fell_asleep_is_dropped(ctx):
+    add(ctx, "fell_asleep", "sleep:1")  # питомец в фикстуре бодрствует
     run(ctx)
     assert ctx.sender.sent == [] and statuses(ctx) == ["dropped"]
 
 
 def test_death_and_revival_delivered_separately_in_order(ctx):
     add(ctx, "died", "d1", red_days=5)
-    add(ctx, "revived", "r1")
+    add(ctx, "friday_push", "f1")
     run(ctx)
-    assert [t.split("\n")[0] for _, t in ctx.sender.sent] == ["died", "revived"]
+    assert [t.split("\n")[0] for _, t in ctx.sender.sent] == ["died", "friday_push"]
     assert "Страница памяти" in ctx.sender.sent[0][1]
 
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 import secrets
@@ -17,13 +18,14 @@ from aiogram import F, Router
 from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup,
-                           Message)
+                           LinkPreviewOptions, Message)
 
+from .art import avatar_for_view
 from .clock import iso
-from .db import load_pet, migrate_chat
+from .db import load_open_prs, load_pet, migrate_chat
 from .github import GitHubError
 from .install import SetupError, bind_by_code, create_state, install_url, sync_text
-from .rules import view
+from .rules import pr_waiting, view
 
 log = logging.getLogger("kodogochi.bot")
 router = Router()
@@ -60,26 +62,46 @@ def ensure_chat(ctx, chat_id: int, owner_tg_id: int) -> None:
                       " WHERE chat_id = ?", (owner_tg_id, chat_id))
 
 
-def pet_card(ctx, chat_id: int) -> tuple[str, InlineKeyboardMarkup | None]:
+def pet_card(ctx, chat_id: int) -> tuple[str, InlineKeyboardMarkup | None, str | None]:
+    """Подпись карточки, кнопки и имя аватара (None: рисовать нечего)."""
     chat = ctx.db.one("SELECT * FROM chat WHERE chat_id = ?", chat_id)
     if chat is None or chat["status"] == "disabled":
-        return ("Питомца здесь пока нет. Администратор группы может завести его командой /connect.", None)
+        return ("Питомца здесь пока нет. Администратор группы может завести его командой /connect.", None, None)
     repos = ctx.db.all("SELECT owner, name FROM repo WHERE chat_id = ? ORDER BY owner, name", chat_id)
     if not repos:
         return (f"{html.escape(chat['name'])} ещё ничего не видит: репозитории не подключены. "
-                "Администратор группы может подключить их командой /connect.", None)
+                "Администратор группы может подключить их командой /connect.", None, None)
     pet = load_pet(ctx.db.conn, chat_id)
-    lines = [f"<b>{html.escape(chat['name'])}</b> · {VIEW_TEXT[view(pet)]}",
-             f"Здоровье {pet.health}/100 · Настроение {pet.mood}/100"]
-    if pet.ci_state == "red" and pet.red_since:
-        days = int((ctx.clock.now() - pet.red_since).total_seconds() // 86400)
-        lines.append(f"Сборка красная уже {days} сут." if days else "Сборка красная")
+    state = view(pet)
+    lines = [f"<b>{html.escape(chat['name'])}</b> · {VIEW_TEXT[state]}",
+             f"Здоровье {bar(pet.health)} {pet.health}/100",
+             f"Настроение {bar(pet.mood)} {pet.mood}/100"]
+    incidents = ctx.db.all(
+        "SELECT i.workflow_name, r.owner, r.name, i.analysis FROM incident i JOIN repo r ON r.github_repo_id = i.repo_id"
+        " WHERE i.chat_id = ? AND i.status = 'open' ORDER BY i.opened_at", chat_id)
+    if incidents:
+        lines.append(f"Открытые инциденты: {len(incidents)}")
+        for i in incidents[:3]:
+            headline = json.loads(i["analysis"])["headline"] if i["analysis"] else "разбираюсь"
+            lines.append(f"• {html.escape(i['owner'] + '/' + i['name'])}, {html.escape(i['workflow_name'])}: "
+                         f"{html.escape(headline)}")
+    elif pet.ci_state == "red":
+        lines.append("Сборка красная")
+    waiting = sum(1 for pr in load_open_prs(ctx.db.conn, chat_id) if pr_waiting(pr))
+    if waiting:
+        lines.append(f"PR без ревью: {waiting}")
     lines.append("Слежу за: " + ", ".join(html.escape(f"{r['owner']}/{r['name']}") for r in repos))
     if chat["delivery_blocked"]:
         lines.append("⚠️ Бот не смог написать в чат — проверьте его права.")
     url = f"{ctx.settings.public_url}/p/{chat['public_slug']}"
-    return "\n".join(lines), kb([InlineKeyboardButton(text="Страница", url=url),
-                                 InlineKeyboardButton(text="Ссылка на бейдж", callback_data="badge")])
+    return ("\n".join(lines), kb([InlineKeyboardButton(text="Страница", url=url),
+                                 InlineKeyboardButton(text="Ссылка на бейдж", callback_data="badge")]),
+            avatar_for_view(state, pet.health))
+
+
+def bar(value: int, width: int = 10) -> str:
+    filled = round(value / 100 * width)
+    return "█" * filled + "░" * (width - filled)
 
 
 def unblock(ctx, chat_id: int) -> None:
@@ -142,8 +164,56 @@ async def group_bind(message: Message, command: CommandObject, ctx):
 @router.message(Command("pet"), F.chat.type.in_(GROUPS))
 async def group_pet(message: Message, ctx):
     unblock(ctx, message.chat.id)
-    text, markup = pet_card(ctx, message.chat.id)
-    await message.answer(text, reply_markup=markup)
+    text, markup, avatar = pet_card(ctx, message.chat.id)
+    if avatar is None:
+        await message.answer(text, reply_markup=markup)
+        return
+    await ctx.avatars.send(message.bot, message.chat.id, avatar, text, markup)
+
+
+@router.message(Command("deep"), F.chat.type.in_(GROUPS))
+async def group_deep(message: Message, command: CommandObject, ctx):
+    if not await is_admin(message, message.chat.id, message.from_user.id):
+        await message.reply("Менять режим разбора может только администратор группы.")
+        return
+    chat = ctx.db.one("SELECT llm_mode FROM chat WHERE chat_id = ? AND status = 'active'", message.chat.id)
+    if chat is None:
+        await message.reply("Сначала подключите GitHub: /connect")
+        return
+    arg = (command.args or "").strip().lower()
+    if arg not in ("on", "off"):
+        state = "включён" if chat["llm_mode"] == "full" else "выключен"
+        await message.reply(f"Разбор с ИИ {state}. Включить: /deep on, выключить: /deep off.")
+        return
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET llm_mode = ? WHERE chat_id = ?", ("full" if arg == "on" else "template",
+                                                                     message.chat.id))
+    if arg == "on":
+        await message.reply("Включил разбор с ИИ. Фрагменты логов и диффов (секреты вырезаются) уходят в Claude "
+                            "от Anthropic. Выключить: /deep off.")
+    else:
+        await message.reply("Выключил ИИ. Разборы будут по шаблону, логи и код никуда не уходят.")
+
+
+INCIDENT_BUTTON = re.compile(r"^inc:(log|fix|flaky):(\d{1,12})$")
+
+
+@router.callback_query(F.data.regexp(INCIDENT_BUTTON))
+async def incident_button(cb: CallbackQuery, ctx):
+    action, raw_id = INCIDENT_BUTTON.match(cb.data).groups()
+    chat_id, iid = cb.message.chat.id, int(raw_id)
+    if action == "log":
+        text = ctx.incidents.log_text(iid, chat_id)
+        if text is None:
+            await cb.answer("Лога нет: GitHub его не отдал или он уже удалён. Загляните в прогон по кнопке.",
+                            show_alert=True)
+            return
+        await cb.message.reply(text, link_preview_options=LinkPreviewOptions(is_disabled=True))
+        await cb.answer()
+        return
+    done = (ctx.incidents.mark_fixing(iid, chat_id, cb.from_user.id, cb.from_user.first_name or "кто-то")
+            if action == "fix" else ctx.incidents.mark_flaky(iid, chat_id))
+    await cb.answer(done or "Инцидент уже закрыт", show_alert=done is None)
 
 
 @router.callback_query(F.data == "badge")

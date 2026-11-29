@@ -41,7 +41,7 @@ def compose(v, events):
 
 def test_good_reply_used_and_no_names_sent():
     v, m = voice(("Ой, я заболел! Помогите починить сборку 🤒", "end_turn"))
-    text, source = compose(v, [{"kind": "ci_failed"}])
+    text, source = compose(v, [{"kind": "friday_push"}])
     assert source == "llm" and "заболел" in text
     sent = m.requests[0]["messages"][0]["content"]
     assert "person" not in sent and m.requests[0]["model"] == "claude-opus-5-5"
@@ -52,7 +52,7 @@ def test_timeout_and_refusal_fall_back_to_template():
     text, source = compose(v, [{"kind": "died", "red_days": 5}])
     assert source == "template" and "Здесь покоится Бублик" in text and "5 суток" in text
     v, _ = voice(("нет", "refusal"))
-    assert compose(v, [{"kind": "ci_fixed"}])[1] == "template"
+    assert compose(v, [{"kind": "pr_merged"}])[1] == "template"
 
 
 def test_invalid_replies_rejected():
@@ -63,7 +63,7 @@ def test_invalid_replies_rejected():
     assert not acceptable("English only reply", 240)
     assert acceptable("Сборка снова зелёная. Спасибо за помощь!", 240)
     v, _ = voice(("@bob почини!", "end_turn"))
-    assert compose(v, [{"kind": "ci_failed"}])[1] == "template"
+    assert compose(v, [{"kind": "friday_push"}])[1] == "template"
 
 
 def test_slow_model_times_out(monkeypatch):

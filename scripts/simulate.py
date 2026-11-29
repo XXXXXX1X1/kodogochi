@@ -37,8 +37,10 @@ def main() -> None:
 
     def run(conclusion: str) -> dict:
         return {**common, "action": "completed", "workflow_run": {
-            "workflow_id": workflow_id, "name": "CI", "head_branch": branch, "run_number": run_number,
-            "run_attempt": 1, "conclusion": conclusion, "actor": actor, "event": "push"}}
+            "id": run_number, "workflow_id": workflow_id, "name": "CI", "head_branch": branch,
+            "head_sha": secrets.token_hex(20), "html_url": "https://github.com/",
+            "head_commit": {"message": f"simulate: {conclusion}", "author": {"name": "Simulator"}},
+            "run_number": run_number, "run_attempt": 1, "conclusion": conclusion, "actor": actor, "event": "push"}}
 
     pr = {"number": number, "user": actor, "draft": False, "created_at": now}
     events = {

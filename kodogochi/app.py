@@ -16,14 +16,19 @@ from aiogram.types import (BotCommand, BotCommandScopeAllGroupChats, InlineKeybo
                            LinkPreviewOptions)
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from . import bot as bot_handlers
 from . import engine
+from .analyst import Analyst
+from .avatars import Avatars
+from .budget import Budget
 from .admin import router as admin_router
 from .clock import Clock, iso, utcnow
 from .db import Database
 from .ghapp import ROLES, GitHubApp, load_creds
 from .github import GitHub
+from .incidents import IncidentService
 from .install import router as install_router
 from .notifier import Notifier
 from .rules import Rules
@@ -34,11 +39,13 @@ from .webhook import router as webhook_router
 
 log = logging.getLogger("kodogochi")
 RETENTION = timedelta(days=30)
+LOG_RETENTION = timedelta(days=7)
 GROUP_COMMANDS = [BotCommand(command="pet", description="Как там питомец"),
                   BotCommand(command="connect", description="Подключить GitHub (администратор)"),
                   BotCommand(command="me", description="Привязать свой логин GitHub: /me логин"),
                   BotCommand(command="name", description="Назвать питомца (администратор)"),
                   BotCommand(command="tz", description="Часовой пояс чата (администратор)"),
+                  BotCommand(command="deep", description="Разбор с ИИ: /deep on или off (администратор)"),
                   BotCommand(command="disable", description="Отключить питомца (администратор)")]
 
 
@@ -51,9 +58,13 @@ class Ctx:
     clock: Clock
     api: GitHub
     voice: Voice
+    budget: Budget
+    analyst: Analyst
+    avatars: Avatars
     bot: Bot | None = None
     bot_username: str | None = None
     notifier: Notifier | None = None
+    incidents: IncidentService | None = None
     apps: dict[str, GitHubApp] = field(default_factory=dict)
     bind_fails: dict[int, list[datetime]] = field(default_factory=dict)
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -107,6 +118,9 @@ def purge(ctx: Ctx) -> None:
     with ctx.db.tx() as c:
         c.execute("DELETE FROM event WHERE occurred_at < ?", (edge,))
         c.execute("DELETE FROM pull_request WHERE state != 'open' AND closed_at < ?", (edge,))
+        c.execute("DELETE FROM incident WHERE status = 'resolved' AND resolved_at < ?", (edge,))
+        c.execute("UPDATE incident SET log_tail = NULL WHERE opened_at < ?", (iso(now - LOG_RETENTION),))
+        c.execute("DELETE FROM llm_usage WHERE day < ?", (edge[:10],))
         c.execute("DELETE FROM daily_quota WHERE local_date < ?", (edge[:10],))
         c.execute("DELETE FROM chat WHERE status = 'disabled' AND disabled_at < ?", (edge,))
         c.execute("DELETE FROM delivery WHERE received_at < ?", (iso(now - timedelta(days=7)),))
@@ -144,9 +158,13 @@ def build_ctx(settings: Settings, bot: Bot | None = None, api: GitHub | None = N
               voice: Voice | None = None, clock: Clock | None = None) -> Ctx:
     db = Database(settings.db_path)
     clock = clock or Clock()
-    voice = voice or Voice(settings.config_dir, settings.anthropic_key, settings.llm_model)
+    budget = Budget(db, clock, settings.llm_daily_usd)
+    voice = voice or Voice(settings.config_dir, settings.anthropic_key, settings.llm_model, budget=budget)
     ctx = Ctx(settings=settings, rules=settings.rules(), demo_rules=settings.demo_rules(), db=db, clock=clock,
-              api=api or GitHub(), voice=voice, bot=bot)
+              api=api or GitHub(), voice=voice, budget=budget,
+              analyst=Analyst(settings.config_dir, settings.anthropic_key, settings.llm_model, budget),
+              avatars=Avatars(db, settings.static_dir / "pet"), bot=bot)
+    ctx.incidents = IncidentService(ctx)
     ctx.load_apps()
 
     async def send(chat_id: int, text: str) -> int:
@@ -178,6 +196,7 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
             scheduler.add_job(backup, "interval", hours=24, args=[ctx], max_instances=1)
             scheduler.start()
             tasks.append(asyncio.create_task(notifier_loop(ctx)))
+            tasks.append(asyncio.create_task(ctx.incidents.run_forever()))
             if ctx.bot is not None:
                 me = await ctx.bot.get_me()
                 ctx.bot_username = me.username
@@ -198,6 +217,7 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
         ctx.db.close()
 
     app = FastAPI(title="Кодогочи", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.mount("/static", StaticFiles(directory=settings.static_dir), name="static")
     app.include_router(webhook_router)
     app.include_router(install_router)
     app.include_router(admin_router)

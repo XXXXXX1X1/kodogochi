@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from . import incident_db
 from . import rules as R
 from .clock import iso, parse
 from .db import (load_chat_flows, load_flow, load_open_prs, load_pet, load_pr, save_flow, save_pet,
@@ -102,6 +103,8 @@ def process_event(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, e
                 key = f"{repo_id}:{ev['workflow_id']}:{ev['run_number']}:{ev['run_attempt']}"
                 effects = refresh_ci(c, chat_id, pet, key, ev["actor"])
                 effects += R.tick_health(pet, now, rules)
+                incident_db.on_run(c, chat, repo, ev, red=ev["conclusion"] in R.RED_CONCLUSIONS,
+                                   revived=any(e.kind == "revived" for e in effects), now=now)
 
     elif kind == "pr":
         pr = load_pr(c, repo_id, ev["number"]) or R.PR(repo_id, ev["number"], ev["author"], ev["created_at"])
@@ -129,6 +132,10 @@ def add_repo(c: sqlite3.Connection, chat_id: int, installation_id: int, info: di
              now: datetime) -> None:
     """Репозиторий из установки: запись и тихий первичный снимок открытых PR (без уведомлений)."""
     repo_id = info["id"]
+    # Код приватных репозиториев не уходит в Claude, пока администратор не включит /deep on.
+    if info.get("private") and not c.execute("SELECT 1 FROM repo WHERE chat_id = ? AND private = 1",
+                                             (chat_id,)).fetchone():
+        c.execute("UPDATE chat SET llm_mode = 'template' WHERE chat_id = ?", (chat_id,))
     c.execute(
         "INSERT INTO repo (github_repo_id, chat_id, installation_id, owner, name, private, default_branch,"
         " connected_at, last_push_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -149,8 +156,13 @@ def add_repo(c: sqlite3.Connection, chat_id: int, installation_id: int, info: di
 def remove_repos(c: sqlite3.Connection, chat_id: int, repo_ids: list[int], now: datetime) -> None:
     for repo_id in repo_ids:
         c.execute("DELETE FROM repo WHERE github_repo_id = ? AND chat_id = ?", (repo_id, chat_id))
+    resync_pet(c, chat_id, f"removed:{iso(now)}", now)
+
+
+def resync_pet(c: sqlite3.Connection, chat_id: int, key: str, now: datetime) -> None:
+    """Пересчитать болезнь по текущим workflow (репозиторий убрали, инцидент отметили флаком)."""
     pet = load_pet(c, chat_id)
-    effects = refresh_ci(c, chat_id, pet, f"removed:{iso(now)}", None)
+    effects = refresh_ci(c, chat_id, pet, key, None)
     save_pet(c, chat_id, pet, now)
     record(c, chat_id, effects, now, notify=False)
 

@@ -29,9 +29,14 @@ class Settings:
     admin_key: str | None
     anthropic_key: str | None
     llm_model: str
+    llm_daily_usd: float
     tick_seconds: float
     notify_seconds: float
     config_dir: Path
+
+    @property
+    def static_dir(self) -> Path:
+        return ROOT / "kodogochi" / "static"
 
     @property
     def secrets_dir(self) -> Path:
@@ -61,6 +66,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         admin_key=env.get("ADMIN_KEY") or None,
         anthropic_key=_read_secret_file(env.get("ANTHROPIC_KEY_FILE", "")),
         llm_model=env.get("LLM_MODEL", "claude-opus-5-5"),
+        llm_daily_usd=float(env.get("LLM_DAILY_USD", "5")),
         tick_seconds=float(env.get("TICK_SECONDS", "300")),
         notify_seconds=float(env.get("NOTIFY_SECONDS", "20")),
         config_dir=Path(env.get("CONFIG_DIR", str(ROOT / "config"))),

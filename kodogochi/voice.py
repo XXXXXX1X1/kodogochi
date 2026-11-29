@@ -40,11 +40,11 @@ def acceptable(text: str, limit: int) -> bool:
 
 
 class Voice:
-    def __init__(self, config_dir: Path, api_key: str | None, model: str, client=None):
+    def __init__(self, config_dir: Path, api_key: str | None, model: str, client=None, budget=None):
         self.templates: dict[str, list[str]] = tomllib.loads(
             (config_dir / "templates.toml").read_text(encoding="utf-8"))["templates"]
         self.system = (config_dir / "prompts" / "system.txt").read_text(encoding="utf-8")
-        self.model = model
+        self.model, self.budget = model, budget
         self.client = client or (anthropic.AsyncAnthropic(api_key=api_key, timeout=TIMEOUT, max_retries=0)
                                  if api_key else None)
         self._lock = asyncio.Lock()  # один запрос к модели одновременно
@@ -59,7 +59,7 @@ class Voice:
     async def compose(self, pet_name: str, events: list[dict], health: int, mood: int) -> tuple[str, str]:
         """events: [{"kind": ..., "red_days": ..., "pr_wait_hours": ...}]. Возвращает (текст, источник)."""
         kinds = [e["kind"] for e in events]
-        if self.client is not None:
+        if self.client is not None and not (self.budget and self.budget.exhausted()):
             facts = {"pet_name": pet_name, "health": health, "mood": mood,
                      "events": [{"kind": e["kind"], **{k: e[k] for k in MODEL_FACTS if k in e}} for e in events]}
             try:
@@ -82,6 +82,8 @@ class Voice:
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
         )
+        if self.budget:
+            self.budget.record("voice", response.usage)
         if response.stop_reason != "end_turn":
             return None  # refusal или обрыв по длине — берём шаблон
         return "".join(b.text for b in response.content if b.type == "text")

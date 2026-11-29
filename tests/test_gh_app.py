@@ -1,4 +1,3 @@
-import json
 
 from kodogochi.db import load_pet
 
@@ -70,15 +69,15 @@ def test_ci_flow_through_webhook(client, ctx):
     assert post_event(client, "workflow_run", ci("failure", 5, actor="Bob")).status_code == 202
     pet = load_pet(ctx.db.conn, CHAT)
     assert pet.ci_state == "red" and pet.red_actor == "bob"
-    facts = json.loads(ctx.db.one("SELECT facts FROM notification WHERE kind = 'ci_failed'")["facts"])
-    assert facts["person"] == "bob"
+    assert ctx.db.one("SELECT status FROM incident")["status"] == "open"
     # другая ветка и запуски для PR не трогают состояние
     post_event(client, "workflow_run", ci("success", 6, branch="feature"))
     post_event(client, "workflow_run", ci("success", 7, run_event="pull_request"))
     assert load_pet(ctx.db.conn, CHAT).ci_state == "red"
     post_event(client, "workflow_run", ci("success", 8, actor="carol"))
     assert load_pet(ctx.db.conn, CHAT).ci_state == "green"
-    assert notifications(ctx) == ["ci_failed", "ci_fixed"]
+    assert notifications(ctx) == []  # о сборке пишет инцидент, а не очередь уведомлений
+    assert ctx.db.one("SELECT status FROM incident")["status"] == "resolved"
     labels = [r["safe_label"] for r in ctx.db.all("SELECT safe_label FROM journal ORDER BY id")]
     assert labels == ["Сборка не прошла", "Сборка снова зелёная"]
 
@@ -91,7 +90,7 @@ def test_all_workflows_are_watched_and_pet_heals_after_last_green(client, ctx):
     assert load_pet(ctx.db.conn, CHAT).ci_state == "red"
     post_event(client, "workflow_run", ci("success", 2, workflow_id=2))
     assert load_pet(ctx.db.conn, CHAT).ci_state == "green"
-    assert notifications(ctx) == ["ci_failed", "ci_fixed"]
+    assert [r["status"] for r in ctx.db.all("SELECT status FROM incident ORDER BY id")] == ["resolved", "resolved"]
 
 
 def test_old_run_does_not_roll_back_state(client, ctx):

@@ -8,6 +8,8 @@ import httpx
 API = "https://api.github.com"
 PER_PAGE = 100
 MAX_PAGES = 5
+MAX_DOWNLOAD = 8 * 1024 * 1024
+DOWNLOAD_TIMEOUT = 30
 
 
 class GitHubError(Exception):
@@ -32,10 +34,7 @@ class GitHub:
     async def close(self) -> None:
         await self.http.aclose()
 
-    async def request(self, method: str, path: str, token: str | None = None, params: dict | None = None,
-                      json: dict | None = None):
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
-        resp = await self.http.request(method, path, params=params, json=json, headers=headers)
+    def _check(self, resp: httpx.Response) -> None:
         remaining = resp.headers.get("x-ratelimit-remaining")
         if remaining is not None and remaining.isdigit():
             self.rate_remaining = int(remaining)
@@ -52,7 +51,28 @@ class GitHub:
                 except ValueError:
                     message = resp.text[:200]
             raise GitHubError(resp.status_code, message)
+
+    async def request(self, method: str, path: str, token: str | None = None, params: dict | None = None,
+                      json: dict | None = None):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        resp = await self.http.request(method, path, params=params, json=json, headers=headers)
+        self._check(resp)
         return resp.json() if resp.content else None
+
+    async def download(self, path: str, token: str, max_bytes: int = MAX_DOWNLOAD) -> str:
+        """Текст по ссылке с редиректом (логи job). Ссылка живёт минуту, поэтому читаем сразу; при переходе
+        на другой хост httpx сам убирает Authorization. Если файл больше лимита, остаётся его конец."""
+        async with self.http.stream("GET", path, headers={"Authorization": f"Bearer {token}"},
+                                    follow_redirects=True, timeout=DOWNLOAD_TIMEOUT) as resp:
+            if resp.status_code >= 400:
+                await resp.aread()
+            self._check(resp)
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                buf += chunk
+                if len(buf) > max_bytes:
+                    del buf[:len(buf) - max_bytes]
+        return buf.decode("utf-8", errors="replace")
 
     async def get(self, path: str, token: str | None = None, params: dict | None = None):
         return await self.request("GET", path, token, params)

@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlparse
 from kodogochi import bot as B
 from kodogochi.install import consume_state
 
-from .conftest import CHAT, INSTALLATION, START, make_chat, post_event, repo_info
+from .conftest import CHAT, INSTALLATION, START, ci, make_chat, post_event, repo_info
 
 NEW_CHAT, NEW_INST, NEW_REPO = -3003, 901, 77
 
@@ -228,11 +228,8 @@ def test_installation_created_event_stores_unbound_row(client, ctx):
 
 def test_installation_deleted_removes_repos_and_tells_chat(client, ctx, gh):
     bound_chat(client, ctx, gh)
-    post_event(client, "workflow_run", {"action": "completed", "repository": {"id": NEW_REPO},
-                                        "installation": {"id": NEW_INST},
-                                        "workflow_run": {"workflow_id": 1, "name": "CI", "head_branch": "main",
-                                                         "run_number": 1, "run_attempt": 1, "conclusion": "failure",
-                                                         "actor": {"login": "bob"}, "event": "push"}})
+    post_event(client, "workflow_run", {**ci("failure", 1, actor="bob", workflow_id=1),
+                                        "repository": {"id": NEW_REPO}, "installation": {"id": NEW_INST}})
     assert post_event(client, "installation", installation_payload("deleted")).status_code == 202
     assert ctx.db.one("SELECT 1 FROM repo WHERE github_repo_id = ?", NEW_REPO) is None
     assert ctx.db.one("SELECT 1 FROM installation WHERE installation_id = ?", NEW_INST) is None

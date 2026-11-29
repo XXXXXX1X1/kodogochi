@@ -18,13 +18,14 @@ from aiogram.exceptions import (TelegramAPIError, TelegramBadRequest, TelegramFo
 
 from .clock import Clock, iso
 from .db import Database, load_pet, load_pr, migrate_chat
+from .render import person
 from .rules import Rules
 from .voice import Voice
 
 log = logging.getLogger("kodogochi.notifier")
 Sender = Callable[[int, str], Awaitable[int]]  # (chat_id, html) -> message_id
 
-THANKS = {"ci_fixed", "revived", "pr_reviewed", "pr_merged"}
+THANKS = {"pr_reviewed", "pr_merged"}
 
 
 def in_quiet(local: datetime, rules: Rules) -> bool:
@@ -68,10 +69,6 @@ class Notifier:
     def _stale(self, c, chat_id: int, n) -> bool:
         pet = load_pet(c, chat_id)
         facts = json.loads(n["facts"])
-        if n["kind"] == "ci_failed":
-            return pet.ci_state != "red"
-        if n["kind"] == "ci_fixed":
-            return pet.ci_state == "red"
         if n["kind"] == "fell_asleep":
             return not pet.sleeping
         if n["kind"] == "pr_overdue":
@@ -173,11 +170,7 @@ class Notifier:
     # ---------- текст ----------
 
     def mention(self, chat_id: int, login: str) -> str:
-        m = self.db.one("SELECT tg_user_id, alias FROM member WHERE chat_id = ? AND github_login_norm = ?",
-                        chat_id, login)
-        if m is None:
-            return html.escape(login)
-        return f'<a href="tg://user?id={m["tg_user_id"]}">{html.escape(m["alias"] or login)}</a>'
+        return person(login, self.db.member(chat_id, login))
 
     async def _compose(self, chat_id: int, team, batch: list) -> str:
         pet = self.db.one("SELECT health, mood FROM pet WHERE chat_id = ?", chat_id)

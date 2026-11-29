@@ -76,3 +76,27 @@ def badge_svg(name: str, view: str, health: int) -> str:
             f'<g fill="#fff" font-family="Verdana,DejaVu Sans,sans-serif" font-size="12">'
             f'<text x="{icon + 9}" y="18.5">{escape(left)}</text>'
             f'<text x="{lw + 5}" y="18.5" font-weight="bold">{escape(right)}</text></g></svg>')
+
+
+# ---------- аватары для Telegram и страницы: PNG в kodogochi/static/pet ----------
+
+AVATARS = ("happy", "proud", "worried", "sick", "very_sick", "sad", "panic", "sleeping", "dead", "revived",
+           "thinking")
+VERY_SICK_HEALTH = 40
+VIEW_AVATAR = {"ok": "happy", "sad": "sad", "sleeping": "sleeping", "dead": "dead"}
+
+
+def avatar_for_view(view: str, health: int) -> str:
+    """Картинка по виду питомца из rules.view и здоровью."""
+    if view == "sick":
+        return "very_sick" if health <= VERY_SICK_HEALTH else "sick"
+    return VIEW_AVATAR[view]
+
+
+def avatar_for_incident(*, dead: bool, health: int, attempts: int, unsure: bool) -> str:
+    """Картинка открытого инцидента: умер, совсем плох, неуверенный разбор (worried) или обычная болезнь."""
+    if dead:
+        return "dead"
+    if health <= VERY_SICK_HEALTH or attempts >= 3:
+        return "very_sick"
+    return "worried" if unsure else "sick"

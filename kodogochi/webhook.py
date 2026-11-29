@@ -83,11 +83,19 @@ def normalize(event: str, p: dict, now: datetime) -> dict | None:
             run = p["workflow_run"]
             if run.get("event") in IGNORED_RUN_EVENTS:
                 return None
+            head_sha = run["head_sha"]
+            if not isinstance(head_sha, str) or not SHA_RE.match(head_sha):
+                raise InvalidPayload("head_sha должен быть SHA")
+            head = run.get("head_commit") or {}
+            message = str(head.get("message") or "").strip()
             return {"type": "ci", "workflow_id": _int(run["workflow_id"]),
                     "workflow_name": str(run.get("name") or "CI")[:80],
-                    "branch": run.get("head_branch"), "run_number": _int(run["run_number"]),
-                    "run_attempt": _int(run.get("run_attempt", 1)),
-                    "conclusion": str(run.get("conclusion") or ""), "actor": _login(run.get("actor"))}
+                    "branch": run.get("head_branch"), "run_id": _int(run["id"]),
+                    "run_number": _int(run["run_number"]), "run_attempt": _int(run.get("run_attempt", 1)),
+                    "conclusion": str(run.get("conclusion") or ""), "actor": _login(run.get("actor")),
+                    "head_sha": head_sha, "run_url": str(run.get("html_url") or "")[:300] or None,
+                    "commit_subject": message.splitlines()[0][:200] if message else "",
+                    "commit_author": str((head.get("author") or {}).get("name") or "")[:100]}
         if event == "pull_request":
             if p.get("action") not in PR_ACTIONS:
                 return None
@@ -111,9 +119,13 @@ def normalize(event: str, p: dict, now: datetime) -> dict | None:
     return None
 
 
+PRIVATE_FIELDS = {"commit_subject", "commit_author"}
+
+
 def minimal(ev: dict) -> str:
-    return json.dumps({k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in ev.items()},
-                      ensure_ascii=False)
+    """Технический след события без текста коммитов."""
+    return json.dumps({k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in ev.items()
+                       if k not in PRIVATE_FIELDS}, ensure_ascii=False)
 
 
 def claim(c: sqlite3.Connection, delivery: str, now: datetime) -> bool:
@@ -202,6 +214,7 @@ def handle_repo_event(ctx, event: str, payload: dict, delivery: str, now: dateti
         if cur.rowcount:
             engine.process_event(c, chat, repo, cur.lastrowid, ev, now, ctx.rules_for(chat["demo"]))
     ctx.wake_notifier()
+    ctx.incidents.wake()
     return JSONResponse({"status": "accepted"}, status_code=202)
 
 

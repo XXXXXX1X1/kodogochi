@@ -1,0 +1,215 @@
+"""Аналитик: Claude разбирает упавшую сборку по структурированной схеме, код проверяет ответ.
+
+Модель выбирает только из переданного: виновный коммит из списка, цитата из лога дословно. Всё остальное
+(сообщение, кнопки) собирает код. Любой сбой (сеть, отказ, таймаут, не прошла проверка, лимит денег, приватный
+репозиторий) даёт None и причину: тогда сообщение строится из фактов без ИИ.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Optional
+
+import anthropic
+from pydantic import BaseModel, Field, ValidationError
+
+from .budget import Budget
+from .context import IncidentContext
+from .voice import STOP_WORDS
+
+log = logging.getLogger("kodogochi.analyst")
+
+TIMEOUT = 45.0
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+MAX_TOKENS = 4000
+SUMMARY_MAX_TOKENS = 1500  # Opus 5.5 всегда думает, мышление тоже идёт в max_tokens
+CONFIDENCE = ("low", "medium", "high")
+URL = re.compile(r"https?://|www\.|t\.me", re.I)
+TAG = re.compile(r"</?[a-zA-Z][^>]*>")
+CYRILLIC = re.compile(r"[а-яё]", re.I)
+WHERE = re.compile(r"^[\w./\\\-\[\]]{1,90}(?::\d{1,6})?$")
+
+
+class Analysis(BaseModel):
+    category: Literal["test", "lint", "build", "dependency", "config", "flaky", "infra", "unknown"] = Field(
+        description="Тип причины падения.")
+    headline: str = Field(description="Заголовок до 80 символов: что именно сломалось. Без точки в конце.")
+    what_broke: str = Field(description="1-2 коротких предложения: что упало и как проявилось "
+                                        "(ожидали и получили, какая ошибка). До 300 символов.")
+    where: Optional[str] = Field(description="Файл и строка, где проявилась ошибка, например pricing.py:42, или null.")
+    why: str = Field(description="1-2 предложения: первопричина. Что в коде не так и почему это ломает именно этот "
+                                 "шаг. До 300 символов.")
+    culprit_sha: Optional[str] = Field(description="Первые 7 символов sha коммита из списка, который внёс ошибку, "
+                                                   "иначе null.")
+    culprit_reason: str = Field(description="Одно предложение: что именно в этом коммите привело к ошибке. "
+                                            "Пустая строка, если culprit_sha равен null. До 250 символов.")
+    evidence: str = Field(description="Одна строка лога дословно, без времени и номера строки. Нет подходящей: "
+                                      "пустая строка.")
+    fix: str = Field(description="1-3 предложения: что сделать, лучше с именем файла или функции. До 300 символов.")
+    verify: str = Field(description="Команда для локальной проверки, например pytest tests/test_x.py. "
+                                    "Неочевидно: пустая строка.")
+    confidence: Literal["high", "medium", "low"] = Field(description="Уверенность в разборе.")
+    flaky_suspected: bool = Field(description="Похоже на нестабильность, а не на ошибку в коде.")
+
+
+LIMITS = {"headline": 80, "what_broke": 300, "why": 300, "culprit_reason": 250, "fix": 300}
+PHRASE_LIMIT = 200
+
+
+class Rejected(Exception):
+    """Ответ модели не прошёл проверку."""
+
+
+@dataclass
+class Outcome:
+    analysis: Analysis | None
+    note: str | None = None  # почему без ИИ: private, budget, unavailable, rejected, nodata
+
+
+def norm(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _cut(text: str, limit: int) -> str:
+    text = norm(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
+def _prose(text: str, field: str, limit: int, required: bool) -> str:
+    text = norm(text).strip()
+    lower = text.lower()
+    if not text:
+        if required:
+            raise Rejected(f"{field}: пусто")
+        return ""
+    if URL.search(text) or "@" in text or TAG.search(text) or any(w in lower for w in STOP_WORDS):
+        raise Rejected(f"{field}: запрещённое содержимое")
+    if not CYRILLIC.search(text):
+        raise Rejected(f"{field}: не по-русски")
+    return _cut(text, limit)
+
+
+def _single_line(text: str, limit: int) -> str:
+    text = norm(text)
+    return "" if URL.search(text) or len(text) > limit else text
+
+
+def validate(a: Analysis, ictx: IncidentContext) -> Analysis:
+    """Проверки кодом. Выдуманные SHA и цитаты не проходят, уверенность за ними понижается."""
+    fields = {f: _prose(getattr(a, f), f, limit, required=f != "culprit_reason") for f, limit in LIMITS.items()}
+    confidence = a.confidence
+
+    culprit = None
+    if a.culprit_sha:
+        wanted = a.culprit_sha.strip().lower()
+        culprit = next((c.sha for c in ictx.commits if len(wanted) >= 7 and c.sha.startswith(wanted[:40])), None)
+    if a.culprit_sha and culprit is None:
+        confidence = "low"
+    if culprit is None:
+        fields["culprit_reason"] = ""
+
+    evidence = _single_line(a.evidence, 300)
+    if evidence and norm(evidence) not in norm(ictx.log):
+        evidence = ""
+        confidence = CONFIDENCE[max(CONFIDENCE.index(confidence) - 1, 0)]
+    if not evidence and confidence == "high":
+        confidence = "medium"  # «высокая» без подтверждающей строки лога не бывает
+
+    where = a.where.strip() if a.where else None
+    where = where if where and WHERE.match(where) else None
+    return Analysis(category=a.category, where=where, culprit_sha=culprit, evidence=evidence,
+                    verify=_single_line(a.verify, 120), confidence=confidence,
+                    flaky_suspected=a.flaky_suspected or a.category == "flaky", **fields)
+
+
+def _data(text: str) -> str:
+    """Данные не должны закрывать тег и притворяться инструкцией."""
+    return text.replace("<untrusted_data", "<untrusted-data").replace("</untrusted_data", "</untrusted-data")
+
+
+def build_prompt(ictx: IncidentContext, repo: str, workflow: str, branch: str, head_sha: str, attempts: int) -> str:
+    parts = [f"Репозиторий: {repo}, ветка {branch}", f"Workflow: {workflow}",
+             f"Job: {ictx.job_name or 'неизвестно'}, упавший шаг: {ictx.failed_step or 'неизвестно'}",
+             f"Упавшая сборка на коммите {head_sha[:7]}, попытка {attempts}",
+             f"Последняя зелёная сборка: {ictx.base_sha[:7]}" if ictx.base_sha else
+             "Последняя зелёная сборка неизвестна, показан только последний коммит"]
+    if ictx.commits:
+        parts.append("\nКоммиты после последней зелёной сборки (от старых к новым):")
+        for c in ictx.commits:
+            parts.append(f"\n[{c.short}] автор: {c.author}; сообщение: {c.subject}")
+            parts += [f"файл {f.name} ({f.status}):\n{f.patch}" for f in c.files]
+    if ictx.annotations:
+        parts.append("\nАннотации GitHub:")
+        parts += [f"{a['path']}:{a['line']}: {a['message']}" for a in ictx.annotations]
+    parts.append("\nЛог упавшего шага:\n" + (ictx.log if ictx.log_available else "(лог недоступен)"))
+    return f"<untrusted_data>\n{_data(chr(10).join(parts))}\n</untrusted_data>"
+
+
+class Analyst:
+    def __init__(self, config_dir: Path, api_key: str | None, model: str, budget: Budget, client=None):
+        self.system = (config_dir / "prompts" / "analyst.txt").read_text(encoding="utf-8")
+        self.changed_system = (config_dir / "prompts" / "changed.txt").read_text(encoding="utf-8")
+        self.model, self.budget = model, budget
+        self.client = client or (anthropic.AsyncAnthropic(api_key=api_key, timeout=TIMEOUT, max_retries=1)
+                                 if api_key else None)
+        self._slots = asyncio.Semaphore(3)  # одновременных запросов к модели
+
+    def _blocked(self, allowed: bool) -> str | None:
+        if not allowed:
+            return "private"
+        if self.client is None:
+            return "unavailable"
+        return "budget" if self.budget.exhausted() else None
+
+    async def _ask(self, kind: str, system: str, content: str, max_tokens: int, schema: dict | None) -> str:
+        output = {"effort": "low", **({"format": {"type": "json_schema", "schema": schema}} if schema else {})}
+        async with self._slots:
+            response = await asyncio.wait_for(self.client.beta.messages.create(
+                model=self.model, max_tokens=max_tokens,
+                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                messages=[{"role": "user", "content": content}], output_config=output,
+                betas=[FALLBACK_BETA], fallbacks="default"), TIMEOUT)
+        self.budget.record(kind, response.usage)
+        if response.stop_reason != "end_turn":
+            raise Rejected(f"stop_reason={response.stop_reason}")  # refusal или обрыв по длине
+        return "".join(b.text for b in response.content if b.type == "text")
+
+    async def analyze(self, ictx: IncidentContext, *, repo: str, workflow: str, branch: str, head_sha: str,
+                      attempts: int, allowed: bool) -> Outcome:
+        if (note := self._blocked(allowed)) is not None:
+            return Outcome(None, note)
+        if not (ictx.log or ictx.commits or ictx.annotations):
+            return Outcome(None, "nodata")  # модели нечего читать, платить за догадки незачем
+        prompt = build_prompt(ictx, repo, workflow, branch, head_sha, attempts)
+        try:
+            text = await self._ask("analysis", self.system, prompt, MAX_TOKENS,
+                                   anthropic.transform_schema(Analysis))
+            return Outcome(validate(Analysis.model_validate_json(text), ictx))
+        except (anthropic.APIError, asyncio.TimeoutError) as exc:
+            log.warning("analyst unavailable: %s", type(exc).__name__)
+            return Outcome(None, "unavailable")
+        except (Rejected, ValidationError, json.JSONDecodeError) as exc:
+            log.warning("analyst answer rejected: %s", exc)
+            return Outcome(None, "rejected")
+
+    async def summarize_fix(self, subject: str, ictx: IncidentContext, *, allowed: bool) -> str | None:
+        """Одна фраза «что изменилось» по диффу починки; None — взять сообщение коммита."""
+        if self._blocked(allowed) is not None:
+            return None
+        diff = "\n".join(f"файл {f.name} ({f.status}):\n{f.patch}" for c in ictx.commits for f in c.files)
+        content = _data(f"<untrusted_data>\nСообщение коммита: {subject}\n{diff}\n</untrusted_data>")
+        try:
+            text = await self._ask("changed", self.changed_system, content, SUMMARY_MAX_TOKENS, None)
+            return _prose(text.strip().strip('"«»').rstrip("."), "phrase", PHRASE_LIMIT, required=True)
+        except (anthropic.APIError, asyncio.TimeoutError) as exc:
+            log.warning("fix summary unavailable: %s", type(exc).__name__)
+        except Rejected as exc:
+            log.warning("fix summary rejected: %s", exc)
+        return None
+
