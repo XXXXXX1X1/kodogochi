@@ -13,6 +13,7 @@ from pathlib import Path
 PERSONAS = {"Аня Смирнова": "anya@demo.kodogochi", "Петя Волков": "petya@demo.kodogochi",
             "Вика Лебедева": "vika@demo.kodogochi"}
 FEMALE = frozenset({"Аня Смирнова", "Вика Лебедева"})  # для родов в шаблонных сообщениях
+DEFAULT_PR_BODY = "Небольшая правка, посмотрите, пожалуйста."
 AUTHOR_RE = re.compile(r"Автор: ([^,\n]+), вымышленный персонаж демо-команды\.")
 
 
@@ -33,6 +34,19 @@ class Edit:
     replace: str
 
 
+def inverse(edits: tuple[Edit, ...]) -> tuple[Edit, ...]:
+    """Откат правок: обратный порядок, find и replace меняются местами."""
+    return tuple(Edit(e.path, e.replace, e.find) for e in reversed(edits))
+
+
+@dataclass(frozen=True)
+class WrongFix:
+    """Неудачная первая попытка починки: третий персонаж, сборка остаётся красной."""
+    author: str
+    message: str
+    edits: tuple[Edit, ...]
+
+
 @dataclass(frozen=True)
 class Scenario:
     id: str
@@ -43,6 +57,20 @@ class Scenario:
     message_break: str
     message_fix: str
     edits: tuple[Edit, ...]
+    wrong_fix: WrongFix | None = None
+    pr: bool = False  # поломку можно доставить через PR
+    pr_body: str = DEFAULT_PR_BODY
+
+    @property
+    def paths(self) -> frozenset[str]:
+        """Файлы, которых касается любой шаг сюжета: в них нельзя вести два сюжета разом."""
+        extra = self.wrong_fix.edits if self.wrong_fix else ()
+        return frozenset(e.path for e in self.edits + extra)
+
+    def fix_edits(self, wrong_applied: bool) -> tuple[Edit, ...]:
+        """Что откатывает настоящая починка: поломку и, если она была, неудачную попытку (сначала её)."""
+        edits = self.edits + self.wrong_fix.edits if wrong_applied and self.wrong_fix else self.edits
+        return inverse(edits)
 
 
 @dataclass(frozen=True)
@@ -76,6 +104,18 @@ def _persona(name: str, where: str) -> str:
     return name
 
 
+def _wrong_fix(s: dict) -> WrongFix | None:
+    raw = s.get("wrong_fix")
+    if raw is None:
+        return None
+    author = _persona(raw["author"], s["id"])
+    if author in (s["author_break"], s["author_fix"]):
+        raise ValueError(f"{s['id']}: неудачную попытку делает третий персонаж")
+    if not raw["edits"]:
+        raise ValueError(f"{s['id']}: в wrong_fix нет правок")
+    return WrongFix(author, raw["message"], tuple(Edit(**e) for e in raw["edits"]))
+
+
 def load(directory: Path) -> Library:
     def read(name: str) -> list[dict]:
         return json.loads((directory / "sim" / name).read_text(encoding="utf-8"))
@@ -89,7 +129,8 @@ def load(directory: Path) -> Library:
         scenarios.append(Scenario(
             id=s["id"], title=s["title"], kind=s["kind"], message_break=s["message_break"],
             message_fix=s["message_fix"], author_break=_persona(s["author_break"], s["id"]),
-            author_fix=_persona(s["author_fix"], s["id"]), edits=tuple(Edit(**e) for e in s["edits"])))
+            author_fix=_persona(s["author_fix"], s["id"]), edits=tuple(Edit(**e) for e in s["edits"]),
+            wrong_fix=_wrong_fix(s), pr=bool(s.get("pr")), pr_body=s.get("pr_body", DEFAULT_PR_BODY)))
     if len({s.id for s in scenarios}) != len(scenarios):
         raise ValueError("id сценариев должны быть уникальны")
     chores = [Chore(**{**c, "author": _persona(c["author"], c["message"])}) for c in read("chores.json")]

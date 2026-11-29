@@ -22,15 +22,19 @@ from aiogram.exceptions import TelegramAPIError
 
 from .clock import iso, parse
 from .github import GitHub, GitHubError, RateLimited
-from .sim_scenarios import PERSONAS, Edit, Library, author_line
+from .sim_scenarios import PERSONAS, Edit, Library, Scenario, author_line
 
 log = logging.getLogger("kodogochi.sim")
 
 BREAK_GAP = timedelta(minutes=30)      # между поломками: 40 в сутки, лента демо-группы живая и ночью
 FIX_AFTER = timedelta(minutes=10)      # с этого момента чиним с вероятностью FIX_P
 FORCE_FIX_AFTER = timedelta(minutes=25)  # тики идут раз в 10 минут: починка не позже ~31-й минуты, раньше смерти на 35-й
-FORGOTTEN_P = 1 / 6                    # поломку «забыли»: демо-питомец успевает умереть
 FORGOTTEN_FIX_AFTER = timedelta(minutes=45)  # смерть демо-питомца наступает через 35 минут красной сборки
+# Сюжеты поломки, порядок важен для розыгрыша. «Забыли»: демо-питомец успевает умереть.
+ARC_WEIGHTS = (("plain", 35), ("wrong", 20), ("revert", 10), ("pr", 20), ("forgotten", 15))
+WRONG_FORCE_AFTER = timedelta(minutes=15)  # неудачную попытку делаем на тике 10 или 20 минут красного
+WRONG_LAST = timedelta(minutes=22)      # позже неудачная попытка не оставила бы времени на настоящую до смерти на 35-й
+REAL_FIX_DELAY = (7, 15)               # минут от неудачной попытки до настоящей починки
 BREAK_P, FIX_P, CHORE_P = 0.8, 0.5, 0.5
 MAX_BREAKS_PER_DAY = 40
 MAX_ACTIONS_PER_DAY = 150               # 40 поломок и 40 починок плюс PR и мелочи за сутки
@@ -53,13 +57,12 @@ class SimError(Exception):
     """Репозиторий разошёлся со сценарием или демо-приложение недоступно."""
 
 
-def apply_edits(text: str, edits: list[Edit], reverse: bool) -> str:
+def apply_edits(text: str, edits: list[Edit]) -> str:
     """Каждый фрагмент обязан встретиться ровно один раз: иначе правка попала бы не туда."""
     for e in edits:
-        old, new = (e.replace, e.find) if reverse else (e.find, e.replace)
-        if text.count(old) != 1:
-            raise SimError(f"в {e.path} фрагмент встречается {text.count(old)} раз вместо одного")
-        text = text.replace(old, new)
+        if text.count(e.find) != 1:
+            raise SimError(f"в {e.path} фрагмент встречается {text.count(e.find)} раз вместо одного")
+        text = text.replace(e.find, e.replace)
     return text
 
 
@@ -81,15 +84,17 @@ class DemoRepo:
             "branch": branch, "author": who, "committer": who})
         return data["commit"]["sha"]
 
-    async def commit_edits(self, edits: tuple[Edit, ...], reverse: bool, message: str, persona: str) -> str:
-        """Правки одного файла идут одним коммитом; возвращает SHA последнего коммита."""
+    async def commit_edits(self, edits: tuple[Edit, ...], message: str, persona: str,
+                           branch: str | None = None) -> str:
+        """Правки одного файла идут одним коммитом, порядок правок внутри файла сохраняется; возвращает SHA последнего."""
+        branch = branch or self.branch
         by_path: dict[str, list[Edit]] = {}
         for e in edits:
             by_path.setdefault(e.path, []).append(e)
         sha = ""
         for path, group in by_path.items():
-            text, blob = await self.read(path, self.branch)
-            sha = await self.commit(path, apply_edits(text, group, reverse), blob, self.branch, message, persona)
+            text, blob = await self.read(path, branch)
+            sha = await self.commit(path, apply_edits(text, group), blob, branch, message, persona)
         return sha
 
     async def append(self, path: str, extra: str, branch: str, message: str, persona: str) -> str:
@@ -151,6 +156,21 @@ class Sim:
         today = now.astimezone(ZoneInfo(tz)).date().isoformat()
         return row if row["day"] == today else self.update(row["chat_id"], day=today, actions=0, breaks=0)
 
+    def _sync(self, row: sqlite3.Row) -> sqlite3.Row:
+        """Состояние от прежней библиотеки сценариев. Красный main с неизвестным сценарием не откатываем вслепую:
+        репозиторий мог уйти вперёд, и обратные правки легли бы не туда. Помечаем зелёным, чинит человек."""
+        known = {s.id for s in self.lib.scenarios}
+        changes: dict[str, object] = {}
+        if row["phase"] == "broken" and row["scenario_id"] not in known:
+            log.warning("sim %s: unknown scenario %s, marking the build green", row["chat_id"], row["scenario_id"])
+            changes |= {"phase": "green", "scenario_id": None, "broken_at": None, "forgotten": 0, "arc": None,
+                        "wrong_at": None, "fix_due_at": None}
+        if row["pr_scenario_id"] and row["pr_scenario_id"] not in known:
+            log.warning("sim %s: PR with unknown scenario %s is forgotten", row["chat_id"], row["pr_scenario_id"])
+            changes |= {"pr_number": None, "pr_branch": None, "pr_path": None, "pr_opened_at": None,
+                        "pr_scenario_id": None}
+        return self.update(row["chat_id"], **changes) if changes else row
+
     @staticmethod
     def _blocked(row: sqlite3.Row, now: datetime) -> str | None:
         if not row["enabled"]:
@@ -174,23 +194,91 @@ class Sim:
         token = await app.installation_token(row["installation_id"])
         return DemoRepo(self.ctx.api, token, repo["owner"], repo["name"], repo["default_branch"])
 
-    async def _break(self, row: sqlite3.Row, now: datetime) -> str:
-        scenario = self.lib.scenarios[row["scenario_cursor"] % len(self.lib.scenarios)]
+    def _scenario(self, scenario_id: str | None) -> Scenario | None:
+        return next((s for s in self.lib.scenarios if s.id == scenario_id), None)
+
+    def _pick(self, row: sqlite3.Row, arc: str) -> tuple[Scenario, int] | None:
+        """Следующий по кругу сценарий, подходящий сюжету и не трогающий файлы открытого PR с поломкой."""
+        pending = self._scenario(row["pr_scenario_id"])
+        scenarios = self.lib.scenarios
+        for step in range(len(scenarios)):
+            index = (row["scenario_cursor"] + step) % len(scenarios)
+            s = scenarios[index]
+            if (arc == "wrong" and not s.wrong_fix) or (arc == "pr" and not s.pr):
+                continue
+            if pending and s.paths & pending.paths:  # иначе слияние PR упрётся в конфликт или в двойную поломку
+                continue
+            return s, index
+        return None
+
+    def _roll_arc(self, row: sqlite3.Row) -> str:
+        """Сюжет новой поломки по весам; недоступные сейчас (нет подходящего сценария, занят слот PR) выпадают."""
+        options = [(arc, w) for arc, w in ARC_WEIGHTS
+                   if self._pick(row, arc) is not None and not (arc == "pr" and row["pr_number"])]
+        if not options:  # _break честно скажет, что подходящего сценария нет
+            return "plain"
+        roll = self.rng.random() * sum(w for _, w in options)
+        for arc, weight in options:
+            roll -= weight
+            if roll < 0:
+                return arc
+        return options[-1][0]
+
+    async def _break(self, row: sqlite3.Row, now: datetime, arc: str = "plain") -> str:
+        picked = self._pick(row, arc)
+        if picked is None:
+            raise SimError(f"нет сценария для сюжета {arc}")
+        scenario, index = picked
         repo = await self._repo(row)
-        sha = await repo.commit_edits(scenario.edits, False, scenario.message_break, scenario.author_break)
+        sha = await repo.commit_edits(scenario.edits, scenario.message_break, scenario.author_break)
+        forgotten = arc == "forgotten"
         self.update(row["chat_id"], phase="broken", scenario_id=scenario.id, broken_at=iso(now),
-                    forgotten=0, last_break_at=iso(now), scenario_cursor=row["scenario_cursor"] + 1, breaks=row["breaks"] + 1)
+                    forgotten=int(forgotten), arc="plain" if forgotten else arc, wrong_at=None, fix_due_at=None,
+                    last_break_at=iso(now), scenario_cursor=index + 1, breaks=row["breaks"] + 1)
         return (f"Готово: коммит от {html.escape(scenario.author_break)}: «{html.escape(scenario.message_break)}» "
                 f"({sha[:7]}). Сборка покраснеет через пару минут, разбор придёт сюда.")
 
+    async def _open_break_pr(self, row: sqlite3.Row, now: datetime) -> str:
+        """Поломка через PR: правка лежит в ветке, main покраснеет только после слияния."""
+        picked = self._pick(row, "pr")
+        if picked is None:
+            raise SimError("нет сценария для сюжета pr")
+        scenario, index = picked
+        branch = f"change/{scenario.id}-{now:%m%d-%H%M}"
+        repo = await self._repo(row)
+        await repo.create_branch(branch, await repo.head(repo.branch))
+        with self.ctx.db.tx() as c:
+            c.execute("INSERT INTO sim_branch (chat_id, name, created_at) VALUES (?, ?, ?)",
+                      (row["chat_id"], branch, iso(now)))
+        await repo.commit_edits(scenario.edits, scenario.message_break, scenario.author_break, branch)
+        body = f"{scenario.pr_body}\n\n{author_line(scenario.author_break)}"
+        number = await repo.open_pr(branch, scenario.message_break, body)
+        self.update(row["chat_id"], pr_number=number, pr_branch=branch, pr_path=scenario.edits[0].path,
+                    pr_opened_at=iso(now), ticks_since_pr=0, pr_scenario_id=scenario.id,
+                    scenario_cursor=index + 1)
+        return f"PR #{number}: {scenario.message_break}"
+
+    async def _wrong_fix(self, row: sqlite3.Row, now: datetime) -> str:
+        scenario = self._scenario(row["scenario_id"])
+        if scenario is None or scenario.wrong_fix is None:
+            raise SimError(f"у сценария {row['scenario_id']} нет неудачной попытки")
+        wrong = scenario.wrong_fix
+        sha = await (await self._repo(row)).commit_edits(wrong.edits, wrong.message, wrong.author)
+        low, high = REAL_FIX_DELAY
+        delay = timedelta(minutes=low + (high - low) * self.rng.random())
+        self.update(row["chat_id"], wrong_at=iso(now), fix_due_at=iso(now + delay))
+        return f"{wrong.author}: {wrong.message} ({sha[:7]}), сборка осталась красной"
+
     async def _fix(self, row: sqlite3.Row, now: datetime) -> str:
-        scenario = next((s for s in self.lib.scenarios if s.id == row["scenario_id"]), None)
+        scenario = self._scenario(row["scenario_id"])
         if scenario is None:
             raise SimError(f"сценарий {row['scenario_id']} пропал из библиотеки")
+        message = f'Revert "{scenario.message_break}"' if row["arc"] == "revert" else scenario.message_fix
         repo = await self._repo(row)
-        sha = await repo.commit_edits(scenario.edits, True, scenario.message_fix, scenario.author_fix)
-        self.update(row["chat_id"], phase="green", scenario_id=None, broken_at=None, forgotten=0)
-        return (f"Готово: коммит-починка от {html.escape(scenario.author_fix)}: «{html.escape(scenario.message_fix)}» "
+        sha = await repo.commit_edits(scenario.fix_edits(bool(row["wrong_at"])), message, scenario.author_fix)
+        self.update(row["chat_id"], phase="green", scenario_id=None, broken_at=None, forgotten=0, arc=None,
+                    wrong_at=None, fix_due_at=None)
+        return (f"Готово: коммит-починка от {html.escape(scenario.author_fix)}: «{html.escape(message)}» "
                 f"({sha[:7]}). Через пару минут я обновлю сообщение о поломке.")
 
     async def _chore(self, row: sqlite3.Row, now: datetime) -> str:
@@ -219,14 +307,20 @@ class Sim:
 
     async def _merge(self, row: sqlite3.Row, now: datetime) -> str:
         number = row["pr_number"]
-        forget = {"pr_number": None, "pr_branch": None, "pr_path": None, "pr_opened_at": None}
+        forget = {"pr_number": None, "pr_branch": None, "pr_path": None, "pr_opened_at": None,
+                  "pr_scenario_id": None}
         try:
             await (await self._repo(row)).merge(number)
         except GitHubError as exc:
             if exc.status in MERGE_GONE:
                 self.update(row["chat_id"], **forget)
             raise
-        self.update(row["chat_id"], **forget)
+        if row["pr_scenario_id"]:  # слияние внесло поломку: main красный
+            self.update(row["chat_id"], **forget, phase="broken", scenario_id=row["pr_scenario_id"],
+                        broken_at=iso(now), forgotten=0, arc="pr", wrong_at=None, fix_due_at=None,
+                        last_break_at=iso(now), breaks=row["breaks"] + 1)
+        else:
+            self.update(row["chat_id"], **forget)
         return f"PR #{number} принят"
 
     async def _sweep_branches(self, chat_id: int, now: datetime) -> None:
@@ -251,11 +345,11 @@ class Sim:
 
     # ---------- выполнение и предохранители ----------
 
-    async def _run(self, row: sqlite3.Row, name: str, now: datetime) -> str | None:
+    async def _run(self, row: sqlite3.Row, name: str, now: datetime, **kwargs: str) -> str | None:
         """Выполнить действие. Ошибки GitHub считаются; третья подряд ставит симулятор на паузу."""
         chat_id = row["chat_id"]
         try:
-            text = await getattr(self, f"_{name}")(row, now)
+            text = await getattr(self, f"_{name}")(row, now, **kwargs)
         except RateLimited as exc:
             hold = min(timedelta(seconds=exc.retry_after), MAX_HOLD)
             log.warning("sim %s: rate limited, waiting %s", chat_id, hold)
@@ -295,6 +389,14 @@ class Sim:
             if row["forgotten"]:
                 return "fix" if age >= FORGOTTEN_FIX_AFTER else None
             forced = age >= FORCE_FIX_AFTER
+            if row["arc"] == "wrong":
+                if row["wrong_at"]:
+                    return "fix" if forced or now >= parse(row["fix_due_at"]) else None
+                if age >= WRONG_LAST:  # на второй заход времени нет: чиним по-настоящему, питомец не должен умереть
+                    return "fix"
+                if age >= WRONG_FORCE_AFTER or (age >= FIX_AFTER and self.rng.random() < FIX_P):
+                    return "wrong_fix"
+                return None
             return "fix" if forced or (age >= FIX_AFTER and self.rng.random() < FIX_P) else None
         review_wait = timedelta(hours=self.ctx.demo_rules.review_wait_hours)
         if row["pr_number"] and now - parse(row["pr_opened_at"]) >= review_wait + PR_MERGE_LAG:
@@ -308,24 +410,26 @@ class Sim:
         return "chore" if self.rng.random() < CHORE_P else None
 
     async def tick(self, chat_id: int) -> str | None:
-        """Одно действие за тик. Возвращает его имя (break, fix, merge, open_pr, chore) или None."""
+        """Одно действие за тик. Возвращает его имя (break, open_break_pr, wrong_fix, fix, merge, open_pr, chore) или None."""
         async with self.lock:
             row = self.row(chat_id)
             if row is None or not row["enabled"] or row["paused"]:
                 return None
             now = self.ctx.clock.now()
             self.ctx.db.set_meta("last_sim_tick_at", iso(now))
-            row = self._rolled(row, now)
+            row = self._sync(self._rolled(row, now))
             if not row["pr_number"]:
                 row = self.update(chat_id, ticks_since_pr=row["ticks_since_pr"] + 1)
             done = None
             if self._blocked(row, now) is None:
                 name = self._choose(row, now)
-                if name and await self._run(row, name, now) is not None:
+                kwargs = {}
+                if name == "break":  # кнопка «Сломать» людей всегда plain: сюжет разыгрывает только тик
+                    arc = self._roll_arc(row)
+                    name, kwargs = ("open_break_pr", {}) if arc == "pr" else (name, {"arc": arc})
+                if name and await self._run(row, name, now, **kwargs) is not None:
                     log.info("sim %s: %s", chat_id, name)
                     done = name
-                    if name == "break" and self.rng.random() < FORGOTTEN_P:  # кнопка «Сломать» людей не в счёт
-                        self.update(chat_id, forgotten=1)
             await self._sweep_branches(chat_id, now)
             return done
 
@@ -344,7 +448,7 @@ class Sim:
             if row is None:
                 raise Refused("Это работает только в демо-чате.")
             now = self.ctx.clock.now()
-            row = self._rolled(row, now)
+            row = self._sync(self._rolled(row, now))
             if reason := self._blocked(row, now):
                 raise Refused(reason)
             if name == "break" and row["phase"] != "green":

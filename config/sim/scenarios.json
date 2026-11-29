@@ -13,64 +13,27 @@
         "find": "    return round_money(price - discount_amount(price, percent))",
         "replace": "    return round_money(price)"
       }
-    ]
+    ],
+    "wrong_fix": {
+      "author": "Вика Лебедева",
+      "message": "Поправили расчёт суммы скидки",
+      "edits": [
+        {
+          "path": "shop/pricing.py",
+          "find": "    return price * percent / Decimal(\"100\")",
+          "replace": "    return price * (percent / Decimal(\"100\"))"
+        }
+      ]
+    }
   },
   {
-    "id": "quantity-off-by-one",
-    "title": "Ошибка на единицу в подсчёте количества",
+    "id": "rounding-half-even",
+    "title": "Округление денег стало банковским",
     "kind": "test",
     "author_break": "Вика Лебедева",
     "author_fix": "Петя Волков",
-    "message_break": "Рефакторинг подсчёта товаров в корзине",
-    "message_fix": "Исправили подсчёт количества: считаем все позиции",
-    "edits": [
-      {
-        "path": "shop/cart.py",
-        "find": "for i in range(len(self.items)):",
-        "replace": "for i in range(len(self.items) - 1):"
-      }
-    ]
-  },
-  {
-    "id": "unused-import",
-    "title": "Неиспользуемый импорт в корзине",
-    "kind": "lint",
-    "author_break": "Аня Смирнова",
-    "author_fix": "Вика Лебедева",
-    "message_break": "Подготовка корзины к хранению позиций",
-    "message_fix": "Убрали неиспользуемый импорт",
-    "edits": [
-      {
-        "path": "shop/cart.py",
-        "find": "from dataclasses import dataclass\n",
-        "replace": "from dataclasses import dataclass, field\n"
-      }
-    ]
-  },
-  {
-    "id": "import-typo",
-    "title": "Опечатка в имени модуля при импорте",
-    "kind": "build",
-    "author_break": "Петя Волков",
-    "author_fix": "Аня Смирнова",
-    "message_break": "Чистка импортов в корзине",
-    "message_fix": "Поправили импорт shop.pricing в корзине",
-    "edits": [
-      {
-        "path": "shop/cart.py",
-        "find": "from shop.pricing import",
-        "replace": "from shop.prising import"
-      }
-    ]
-  },
-  {
-    "id": "wrong-rounding-mode",
-    "title": "Неверный режим округления денег",
-    "kind": "test",
-    "author_break": "Вика Лебедева",
-    "author_fix": "Аня Смирнова",
-    "message_break": "Переходим на банковское округление",
-    "message_fix": "Вернули округление вверх, как просила бухгалтерия",
+    "message_break": "Приводим округление к стандартному",
+    "message_fix": "Вернули округление вверх: бухгалтерия считает по-старому",
     "edits": [
       {
         "path": "shop/pricing.py",
@@ -82,86 +45,647 @@
         "find": "rounding=ROUND_HALF_UP",
         "replace": "rounding=ROUND_HALF_EVEN"
       }
-    ]
+    ],
+    "wrong_fix": {
+      "author": "Аня Смирнова",
+      "message": "Пересчитали НДС в vat_part",
+      "edits": [
+        {
+          "path": "shop/pricing.py",
+          "find": "    return round_money(gross - gross / (1 + VAT_RATE))",
+          "replace": "    return round_money(gross * VAT_RATE / (1 + VAT_RATE))"
+        }
+      ]
+    }
   },
   {
     "id": "promo-case-sensitive",
-    "title": "Промокод стал чувствителен к регистру",
+    "title": "Промокоды различают регистр",
     "kind": "test",
-    "author_break": "Аня Смирнова",
-    "author_fix": "Петя Волков",
-    "message_break": "Упростили разбор промокода",
-    "message_fix": "Промокоды снова не зависят от регистра и пробелов",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Промокод ищем ровно как ввёл пользователь",
+    "message_fix": "Промокоды снова не зависят от регистра",
     "edits": [
       {
         "path": "shop/pricing.py",
         "find": "PROMO_CODES.get(code.strip().upper())",
-        "replace": "PROMO_CODES.get(code)"
+        "replace": "PROMO_CODES.get(code.strip())"
       }
-    ]
+    ],
+    "wrong_fix": {
+      "author": "Петя Волков",
+      "message": "Нормализуем регистр промокода",
+      "edits": [
+        {
+          "path": "shop/pricing.py",
+          "find": "PROMO_CODES.get(code.strip())",
+          "replace": "PROMO_CODES.get(code.strip().lower())"
+        }
+      ]
+    },
+    "pr": true,
+    "pr_body": "Промокоды теперь ищутся без лишних преобразований. Посмотрите, пожалуйста."
   },
   {
-    "id": "delivery-zone-typo",
-    "title": "Опечатка в названии зоны доставки",
-    "kind": "test",
-    "author_break": "Вика Лебедева",
-    "author_fix": "Аня Смирнова",
-    "message_break": "Тарифы доставки: приводим таблицу в порядок",
-    "message_fix": "Исправили ключ зоны region в тарифах доставки",
-    "edits": [
-      {
-        "path": "shop/delivery.py",
-        "find": "\"region\": Decimal(\"450\")",
-        "replace": "\"regoin\": Decimal(\"450\")"
-      }
-    ]
-  },
-  {
-    "id": "test-expectation-changed",
-    "title": "В тесте скидки изменили ожидаемое значение",
+    "id": "bulk-threshold-shifted",
+    "title": "Оптовая скидка начинается с 11 штук",
     "kind": "test",
     "author_break": "Петя Волков",
     "author_fix": "Вика Лебедева",
-    "message_break": "Обновили тесты скидок под новые цены",
-    "message_fix": "Вернули верное ожидание в тесте скидки",
+    "message_break": "Подправили ступени оптовой скидки",
+    "message_fix": "Оптовая скидка снова от 10 штук",
     "edits": [
       {
-        "path": "tests/test_pricing.py",
-        "find": "Decimal(\"15\")) == Decimal(\"170.00\")",
-        "replace": "Decimal(\"15\")) == Decimal(\"175.00\")"
+        "path": "shop/pricing.py",
+        "find": "    (10, Decimal(\"5\")),",
+        "replace": "    (11, Decimal(\"5\")),"
       }
-    ]
+    ],
+    "pr": true,
+    "pr_body": "Обновил ступени оптовой скидки по новой таблице. Нужно ревью."
   },
   {
-    "id": "dependency-removed",
-    "title": "Из requirements-dev убрали hypothesis",
-    "kind": "dependency",
-    "author_break": "Аня Смирнова",
-    "author_fix": "Петя Волков",
-    "message_break": "Почистили requirements-dev от лишнего",
-    "message_fix": "Вернули hypothesis в dev-зависимости: он нужен тестам",
-    "edits": [
-      {
-        "path": "requirements-dev.txt",
-        "find": "pytest==9.2.0\nhypothesis==6.170.24\n",
-        "replace": "pytest==9.2.0\n"
-      }
-    ]
-  },
-  {
-    "id": "syntax-error",
-    "title": "Синтаксическая ошибка в расчёте доставки",
-    "kind": "build",
+    "id": "quantity-counts-positions",
+    "title": "Считаются позиции вместо штук",
+    "kind": "test",
     "author_break": "Вика Лебедева",
     "author_fix": "Петя Волков",
-    "message_break": "Правки форматирования в delivery.py",
-    "message_fix": "Поправили скобку в расчёте доставки",
+    "message_break": "Упростили подсчёт товаров в корзине",
+    "message_fix": "Считаем штуки, а не позиции, в total_quantity",
+    "edits": [
+      {
+        "path": "shop/cart.py",
+        "find": "        return sum(item.quantity for item in self.items)",
+        "replace": "        return len(self.items)"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Аня Смирнова",
+      "message": "Упростили is_empty",
+      "edits": [
+        {
+          "path": "shop/cart.py",
+          "find": "    def is_empty(self) -> bool:\n        return not self.items",
+          "replace": "    def is_empty(self) -> bool:\n        return len(self.items) == 0"
+        }
+      ]
+    },
+    "pr": true,
+    "pr_body": "Рефакторинг корзины, ничего лишнего. Посмотрите?"
+  },
+  {
+    "id": "free-delivery-threshold",
+    "title": "Бесплатная доставка не с 5000, а после",
+    "kind": "test",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Уточнили условие бесплатной доставки",
+    "message_fix": "Бесплатная доставка начинается ровно с 5000",
     "edits": [
       {
         "path": "shop/delivery.py",
-        "find": "return (base + extra_kg * PER_EXTRA_KG).quantize(Decimal(\"0.01\"))",
-        "replace": "return (base + extra_kg * PER_EXTRA_KG.quantize(Decimal(\"0.01\"))"
+        "find": "    if order_total >= FREE_DELIVERY_FROM:",
+        "replace": "    if order_total > FREE_DELIVERY_FROM:"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Петя Волков",
+      "message": "Не падаем на неизвестной зоне",
+      "edits": [
+        {
+          "path": "shop/delivery.py",
+          "find": "    base = ZONE_RATES[zone]",
+          "replace": "    base = ZONE_RATES.get(zone, ZONE_RATES[\"city\"])"
+        }
+      ]
+    }
+  },
+  {
+    "id": "extra-kg-rounded",
+    "title": "Лишний вес округляется не вверх",
+    "kind": "test",
+    "author_break": "Петя Волков",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Упростили расчёт лишнего веса",
+    "message_fix": "Лишний вес считаем по начатым килограммам",
+    "edits": [
+      {
+        "path": "shop/delivery.py",
+        "find": "extra_kg = max(0, ceil(weight_kg - INCLUDED_WEIGHT_KG))",
+        "replace": "extra_kg = max(0, round(weight_kg - INCLUDED_WEIGHT_KG))"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Упростил расчёт лишнего веса в доставке, проверьте."
+  },
+  {
+    "id": "reserve-ignores-reserved",
+    "title": "Доступный остаток не учитывает резерв",
+    "kind": "test",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Упростили available",
+    "message_fix": "Вернули учёт резерва в available",
+    "edits": [
+      {
+        "path": "shop/inventory.py",
+        "find": "        return self.stock.get(sku, 0) - self.reserved.get(sku, 0)",
+        "replace": "        return self.stock.get(sku, 0)"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Петя Волков",
+      "message": "Резервируем только то, что точно есть",
+      "edits": [
+        {
+          "path": "shop/inventory.py",
+          "find": "        if quantity > self.available(sku):",
+          "replace": "        if quantity >= self.available(sku):"
+        }
+      ]
+    }
+  },
+  {
+    "id": "shipped-can-be-cancelled",
+    "title": "Отгруженный заказ можно отменить",
+    "kind": "test",
+    "author_break": "Петя Волков",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Поддержали возврат отгруженных заказов",
+    "message_fix": "Отгруженный заказ отменять нельзя: убрали лишний переход",
+    "edits": [
+      {
+        "path": "shop/orders.py",
+        "find": "    OrderStatus.SHIPPED: {OrderStatus.DELIVERED},",
+        "replace": "    OrderStatus.SHIPPED: {OrderStatus.DELIVERED, OrderStatus.CANCELLED},"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Аня Смирнова",
+      "message": "Оплаченный заказ отменять нельзя",
+      "edits": [
+        {
+          "path": "shop/orders.py",
+          "find": "    OrderStatus.PAID: {OrderStatus.SHIPPED, OrderStatus.CANCELLED},",
+          "replace": "    OrderStatus.PAID: {OrderStatus.SHIPPED},"
+        }
+      ]
+    },
+    "pr": true,
+    "pr_body": "Добавил переход для возвратов из доставки. Посмотрите, пожалуйста."
+  },
+  {
+    "id": "refund-window-boundary",
+    "title": "Возврат на 14-й день не проходит",
+    "kind": "test",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Петя Волков",
+    "message_break": "Уточнили границу срока возврата",
+    "message_fix": "Возврат на 14-й день разрешён",
+    "edits": [
+      {
+        "path": "shop/payments.py",
+        "find": "    if (on - payment.paid_on).days > REFUND_WINDOW_DAYS:",
+        "replace": "    if (on - payment.paid_on).days >= REFUND_WINDOW_DAYS:"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Вика Лебедева",
+      "message": "Увеличили срок возврата",
+      "edits": [
+        {
+          "path": "shop/payments.py",
+          "find": "REFUND_WINDOW_DAYS = 14",
+          "replace": "REFUND_WINDOW_DAYS = 21"
+        }
+      ]
+    }
+  },
+  {
+    "id": "fee-minimum-lost",
+    "title": "Пропала минимальная комиссия",
+    "kind": "test",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Комиссию считаем по формуле без костылей",
+    "message_fix": "Вернули минимальную комиссию 10 рублей",
+    "edits": [
+      {
+        "path": "shop/payments.py",
+        "find": "    return max(round_money(amount * FEE_PERCENT / Decimal(\"100\")), FEE_MIN)",
+        "replace": "    return round_money(amount * FEE_PERCENT / Decimal(\"100\"))"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Упростила card_fee, лишний max был не нужен. Нужно ревью."
+  },
+  {
+    "id": "plural-teens",
+    "title": "Склонение для 14 штук",
+    "kind": "test",
+    "author_break": "Петя Волков",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Поправили склонение числительных",
+    "message_fix": "Склонение: 14 тоже во множественном числе",
+    "edits": [
+      {
+        "path": "shop/notifications.py",
+        "find": "    if n % 100 in range(11, 15):",
+        "replace": "    if n % 100 in range(11, 14):"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Аня Смирнова",
+      "message": "Расширили диапазон для формы на 2-4",
+      "edits": [
+        {
+          "path": "shop/notifications.py",
+          "find": "    if 2 <= n % 10 <= 4:",
+          "replace": "    if 2 <= n % 10 <= 5:"
+        }
+      ]
+    },
+    "pr": true,
+    "pr_body": "Поправил склонение в уведомлениях, глянете?"
+  },
+  {
+    "id": "top-products-ascending",
+    "title": "Топ товаров идёт от худших к лучшим",
+    "kind": "test",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Упростили сортировку в top_products",
+    "message_fix": "Топ товаров: сначала самые продаваемые",
+    "edits": [
+      {
+        "path": "shop/reports.py",
+        "find": "key=lambda pair: (-pair[1], pair[0])",
+        "replace": "key=lambda pair: (pair[1], pair[0])"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Петя Волков",
+      "message": "Показываем в топе пять товаров",
+      "edits": [
+        {
+          "path": "shop/reports.py",
+          "find": "def top_products(orders: list[Order], limit: int = 3)",
+          "replace": "def top_products(orders: list[Order], limit: int = 5)"
+        }
+      ]
+    }
+  },
+  {
+    "id": "revenue-counts-unpaid",
+    "title": "В выручку попали неоплаченные заказы",
+    "kind": "test",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Петя Волков",
+    "message_break": "Расширили учёт заказов в daily_revenue",
+    "message_fix": "В выручку входят только оплаченные заказы",
+    "edits": [
+      {
+        "path": "shop/reports.py",
+        "find": "REVENUE_STATUSES = (OrderStatus.PAID, OrderStatus.SHIPPED, OrderStatus.DELIVERED)",
+        "replace": "REVENUE_STATUSES = (OrderStatus.NEW, OrderStatus.PAID, OrderStatus.SHIPPED, OrderStatus.DELIVERED)"
       }
     ]
+  },
+  {
+    "id": "pricing-function-renamed",
+    "title": "Переименовали функцию скидки, импорт не обновили",
+    "kind": "cross",
+    "author_break": "Петя Волков",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Рефакторинг pricing: понятнее названия",
+    "message_fix": "Вернули имя apply_discount: его импортирует корзина",
+    "edits": [
+      {
+        "path": "shop/pricing.py",
+        "find": "def apply_discount(price: Decimal, percent: Decimal) -> Decimal:",
+        "replace": "def discounted_price(price: Decimal, percent: Decimal) -> Decimal:"
+      }
+    ]
+  },
+  {
+    "id": "item-weight-renamed",
+    "title": "Поле веса переименовали только в одном месте",
+    "kind": "cross",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Петя Волков",
+    "message_break": "Короче имя поля веса в Item",
+    "message_fix": "Вернули weight_kg: на него завязаны корзина, заказы и тесты",
+    "edits": [
+      {
+        "path": "shop/cart.py",
+        "find": "    weight_kg: Decimal = Decimal(\"0.5\")",
+        "replace": "    weight: Decimal = Decimal(\"0.5\")"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Вика Лебедева",
+      "message": "Поправили total_weight под новое поле",
+      "edits": [
+        {
+          "path": "shop/cart.py",
+          "find": "return sum((item.weight_kg * item.quantity for item in self.items), Decimal(\"0\"))",
+          "replace": "return sum((item.weight * item.quantity for item in self.items), Decimal(\"0\"))"
+        }
+      ]
+    },
+    "pr": true,
+    "pr_body": "Переименовал поле веса, чтобы короче читалось."
+  },
+  {
+    "id": "delivery-args-swapped",
+    "title": "Поменяли порядок аргументов delivery_cost",
+    "kind": "cross",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Зона первым аргументом в delivery_cost: так читается лучше",
+    "message_fix": "Вернули порядок аргументов delivery_cost",
+    "edits": [
+      {
+        "path": "shop/delivery.py",
+        "find": "def delivery_cost(weight_kg: Decimal, zone: str, order_total: Decimal = Decimal(\"0\")) -> Decimal:",
+        "replace": "def delivery_cost(zone: str, weight_kg: Decimal, order_total: Decimal = Decimal(\"0\")) -> Decimal:"
+      }
+    ]
+  },
+  {
+    "id": "release-renamed",
+    "title": "Метод снятия резерва переименован без вызывающих",
+    "kind": "cross",
+    "author_break": "Петя Волков",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Уточнили название метода снятия резерва",
+    "message_fix": "Вернули Inventory.release: его вызывают заказы",
+    "edits": [
+      {
+        "path": "shop/inventory.py",
+        "find": "    def release(self, sku: str, quantity: int) -> None:",
+        "replace": "    def release_stock(self, sku: str, quantity: int) -> None:"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Название release слишком общее, переименовал. Посмотрите."
+  },
+  {
+    "id": "unused-import-reports",
+    "title": "Неиспользуемый импорт в отчётах",
+    "kind": "lint",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Заготовка под выгрузку отчётов в JSON",
+    "message_fix": "Убрали лишний импорт json в reports",
+    "edits": [
+      {
+        "path": "shop/reports.py",
+        "find": "from collections import Counter\nfrom datetime import date",
+        "replace": "import json\nfrom collections import Counter\nfrom datetime import date"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Петя Волков",
+      "message": "Убрали лишние импорты в reports",
+      "edits": [
+        {
+          "path": "shop/reports.py",
+          "find": "from datetime import date\nfrom decimal import Decimal\n",
+          "replace": "from datetime import date\n"
+        }
+      ]
+    },
+    "pr": true,
+    "pr_body": "Готовлю почву для выгрузки отчётов, пока только импорт."
+  },
+  {
+    "id": "unused-variable-refund",
+    "title": "Неиспользуемая переменная в возврате",
+    "kind": "lint",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Петя Волков",
+    "message_break": "Подготовка к журналу возвратов",
+    "message_fix": "Убрали неиспользуемую переменную в refund",
+    "edits": [
+      {
+        "path": "shop/payments.py",
+        "find": "    payment.refunded += amount\n",
+        "replace": "    previous = payment.refunded\n    payment.refunded += amount\n"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Запоминаю прежний остаток, пригодится для журнала."
+  },
+  {
+    "id": "compare-none-cart",
+    "title": "Сравнение с None через неравенство",
+    "kind": "lint",
+    "author_break": "Петя Волков",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Короткая проверка промокода в total",
+    "message_fix": "Сравнение с None через is not",
+    "edits": [
+      {
+        "path": "shop/cart.py",
+        "find": "if self.promo_code is not None else",
+        "replace": "if self.promo_code != None else"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Небольшая правка стиля в Cart.total."
+  },
+  {
+    "id": "unused-import-tests",
+    "title": "Лишний импорт в тестах уведомлений",
+    "kind": "lint",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Подготовили тесты уведомлений к чтению настроек",
+    "message_fix": "Убрали лишний импорт os в тестах уведомлений",
+    "edits": [
+      {
+        "path": "tests/test_notifications.py",
+        "find": "from decimal import Decimal\n\nimport pytest",
+        "replace": "import os\nfrom decimal import Decimal\n\nimport pytest"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Тесты уведомлений: готовлю чтение настроек из окружения."
+  },
+  {
+    "id": "order-total-wrong-type",
+    "title": "Неверный тип результата Order.total",
+    "kind": "types",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Петя Волков",
+    "message_break": "Уточнили тип total в Order",
+    "message_fix": "Вернули тип Decimal у Order.total",
+    "edits": [
+      {
+        "path": "shop/orders.py",
+        "find": "    def total(self) -> Decimal:",
+        "replace": "    def total(self) -> str:"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Вика Лебедева",
+      "message": "Приводим сумму заказа к строке",
+      "edits": [
+        {
+          "path": "shop/orders.py",
+          "find": "        return self.goods_total + self.delivery",
+          "replace": "        return str(self.goods_total + self.delivery)"
+        }
+      ]
+    }
+  },
+  {
+    "id": "card-fee-int-argument",
+    "title": "card_fee принимает int вместо Decimal",
+    "kind": "types",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "card_fee: суммы в целых рублях",
+    "message_fix": "card_fee принимает Decimal, а не int",
+    "edits": [
+      {
+        "path": "shop/payments.py",
+        "find": "def card_fee(amount: Decimal) -> Decimal:",
+        "replace": "def card_fee(amount: int) -> Decimal:"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Хочу упростить сигнатуру card_fee, посмотрите."
+  },
+  {
+    "id": "reserved-wrong-dict-type",
+    "title": "Резерв типизирован как строки",
+    "kind": "types",
+    "author_break": "Петя Волков",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Типизировали резерв по артикулам",
+    "message_fix": "Резерв хранит количество, а не строки",
+    "edits": [
+      {
+        "path": "shop/inventory.py",
+        "find": "        self.reserved: dict[str, int] = {}",
+        "replace": "        self.reserved: dict[str, str] = {}"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Уточнил аннотацию резерва в Inventory."
+  },
+  {
+    "id": "missing-colon-plural",
+    "title": "Пропущено двоеточие в plural",
+    "kind": "build",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Петя Волков",
+    "message_break": "Подчистили plural",
+    "message_fix": "Вернули двоеточие в plural: модуль не импортировался",
+    "edits": [
+      {
+        "path": "shop/notifications.py",
+        "find": "    if n % 10 == 1:",
+        "replace": "    if n % 10 == 1"
+      }
+    ]
+  },
+  {
+    "id": "import-typo-reports",
+    "title": "Опечатка в имени модуля при импорте",
+    "kind": "build",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Подключили модель заказа в reports",
+    "message_fix": "Исправили опечатку в импорте reports",
+    "edits": [
+      {
+        "path": "shop/reports.py",
+        "find": "from shop.orders import Order, OrderStatus",
+        "replace": "from shop.order import Order, OrderStatus"
+      }
+    ]
+  },
+  {
+    "id": "dependency-pin-missing",
+    "title": "Версия mypy, которой нет на PyPI",
+    "kind": "dependency",
+    "author_break": "Вика Лебедева",
+    "author_fix": "Петя Волков",
+    "message_break": "Обновили mypy до свежей версии",
+    "message_fix": "Вернули рабочую версию mypy",
+    "edits": [
+      {
+        "path": "requirements-dev.txt",
+        "find": "mypy==2.4.1",
+        "replace": "mypy==2.4.99"
+      }
+    ],
+    "wrong_fix": {
+      "author": "Аня Смирнова",
+      "message": "Поправили версию ruff",
+      "edits": [
+        {
+          "path": "requirements-dev.txt",
+          "find": "ruff==0.17.6",
+          "replace": "ruff==0.17.6.post0"
+        }
+      ]
+    }
+  },
+  {
+    "id": "pytest-addopts-typo",
+    "title": "Опечатка в параметрах pytest",
+    "kind": "config",
+    "author_break": "Аня Смирнова",
+    "author_fix": "Вика Лебедева",
+    "message_break": "Строже следим за маркерами pytest",
+    "message_fix": "Исправили опечатку в addopts pytest",
+    "edits": [
+      {
+        "path": "pyproject.toml",
+        "find": "addopts = \"--strict-markers\"",
+        "replace": "addopts = \"--strict-markerz\""
+      }
+    ]
+  },
+  {
+    "id": "ruff-unknown-rule",
+    "title": "Неизвестное правило в настройках ruff",
+    "kind": "config",
+    "author_break": "Петя Волков",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Добавили правила ruff про именование",
+    "message_fix": "Убрали несуществующее правило из настроек ruff",
+    "edits": [
+      {
+        "path": "pyproject.toml",
+        "find": "select = [\"E\", \"F\", \"I\", \"B\"]",
+        "replace": "select = [\"E\", \"F\", \"I\", \"B\", \"NAMING\"]"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Включаю проверки именования, настройки в pyproject."
+  },
+  {
+    "id": "delivery-test-expectation-changed",
+    "title": "Тест подогнали под неверное значение",
+    "kind": "test",
+    "author_break": "Петя Волков",
+    "author_fix": "Аня Смирнова",
+    "message_break": "Обновили ожидаемую ставку региона в тесте",
+    "message_fix": "Вернули ставку региона 450 в тесте",
+    "edits": [
+      {
+        "path": "tests/test_delivery.py",
+        "find": "    assert delivery_cost(Decimal(\"2\"), \"region\") == Decimal(\"450.00\")",
+        "replace": "    assert delivery_cost(Decimal(\"2\"), \"region\") == Decimal(\"500.00\")"
+      }
+    ],
+    "pr": true,
+    "pr_body": "Подправил ожидание в тесте доставки под новую ставку."
   }
 ]

@@ -301,6 +301,9 @@ CREATE TABLE IF NOT EXISTS sim_state (
     scenario_cursor INTEGER NOT NULL DEFAULT 0,
     broken_at TEXT,
     forgotten INTEGER NOT NULL DEFAULT 0,
+    arc TEXT,
+    wrong_at TEXT,
+    fix_due_at TEXT,
     last_break_at TEXT,
     last_cmd_at TEXT,
     hold_until TEXT,
@@ -312,6 +315,7 @@ CREATE TABLE IF NOT EXISTS sim_state (
     pr_branch TEXT,
     pr_path TEXT,
     pr_opened_at TEXT,
+    pr_scenario_id TEXT,
     started_at TEXT NOT NULL,
     last_nudge_at TEXT
 );
@@ -337,6 +341,8 @@ class Database:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
         self._add_column("sim_state", "forgotten", "INTEGER NOT NULL DEFAULT 0")
+        for column in ("arc", "wrong_at", "fix_due_at", "pr_scenario_id"):
+            self._add_column("sim_state", column, "TEXT")
         self.conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
                           (str(SCHEMA_VERSION),))
 

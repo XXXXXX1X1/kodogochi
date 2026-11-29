@@ -12,7 +12,7 @@ from kodogochi import bot as B
 from kodogochi import demo
 from kodogochi.clock import iso
 from kodogochi.ghapp import save_creds
-from kodogochi.sim import BREAK_GAP, MAX_ACTIONS_PER_DAY, MAX_BREAKS_PER_DAY, Refused
+from kodogochi.sim import BREAK_GAP, apply_edits, MAX_ACTIONS_PER_DAY, MAX_BREAKS_PER_DAY, Refused
 from kodogochi.sim_scenarios import PERSONAS, load
 
 from .conftest import ADMIN_KEY, PEM, make_chat, repo_info, sha
@@ -41,6 +41,13 @@ def seed(gh, scenario=FIRST):
     gh.files = {("main", c.path): "# docs\n" for c in (*LIB.chores, *LIB.prs)}
     for e in scenario.edits:
         gh.files[("main", e.path)] = gh.files.get(("main", e.path), "") + e.find + "\n"
+    for e in scenario.wrong_fix.edits if scenario.wrong_fix else ():
+        key = ("main", e.path)  # неудачная попытка правит текст уже после поломки: её фрагмент должен быть в файле
+        broken = apply_edits(gh.files[key], [x for x in scenario.edits if x.path == e.path])
+        if e.find not in broken:  # достраиваем файл, склеивая фрагмент с концом уже написанного текста
+            head = gh.files[key].rstrip("\n")
+            overlap = next((k for k in range(min(len(e.find), len(head)), 0, -1) if head.endswith(e.find[:k])), 0)
+            gh.files[key] = head + e.find[overlap:] + "\n"
     return dict(gh.files)
 
 
@@ -84,7 +91,7 @@ def break_main(ctx):
 # ---------- библиотека ----------
 
 def test_library_is_copied_and_uses_known_personas():
-    assert len(LIB.scenarios) == 10 and LIB.chores and LIB.prs
+    assert len(LIB.scenarios) >= 25 and LIB.chores and LIB.prs
     assert all(s.author_break in PERSONAS and s.author_fix in PERSONAS and s.author_break != s.author_fix
                for s in LIB.scenarios)
 
@@ -344,7 +351,7 @@ def test_daily_action_limit(ctx, gh, sim):
 
 def test_low_rate_limit_holds_the_simulator(ctx, gh, sim):
     gh.rate_header = "150"
-    sim.rng = Rng(0.0)
+    sim.rng = Rng(0.0, 0.0)
     assert tick(ctx) == "break"  # действие уже сделано, дальше ждём
     assert state(ctx)["hold_until"] is not None
     gh.writes.clear()
@@ -588,7 +595,7 @@ def test_incident_message_counts_as_something_happening(ctx, gh, sim):
 def test_run_tick_drives_simulator_nudge_and_healthz(client, ctx, gh, sim):
     assert client.get("/healthz").json()["last_sim_tick_at"] is None
     ctx.clock.advance(minutes=61)
-    sim.rng = Rng(0.0)
+    sim.rng = Rng(0.0, 0.0)
     run(demo.run_tick(ctx))
     assert state(ctx)["phase"] == "broken" and len(quiet_nudges(ctx)) == 1
     assert client.get("/healthz").json()["last_sim_tick_at"] == iso(ctx.clock.now())
@@ -599,7 +606,7 @@ def test_run_tick_drives_simulator_nudge_and_healthz(client, ctx, gh, sim):
 
 
 def test_forgotten_break_waits_45_minutes_and_persists(ctx, gh, sim):
-    sim.rng = Rng(0.0, 0.1)  # поломка выпала, «забыли» выпало
+    sim.rng = Rng(0.0, 0.9)  # поломка выпала, сюжет «забыли» выпал
     assert tick(ctx) == "break" and state(ctx)["forgotten"] == 1
     ctx.clock.advance(minutes=44)
     sim.rng = Rng(0.0)  # даже удачный бросок чинить не заставляет
@@ -609,7 +616,7 @@ def test_forgotten_break_waits_45_minutes_and_persists(ctx, gh, sim):
 
 
 def test_ordinary_break_is_not_forgotten(ctx, gh, sim):
-    sim.rng = Rng(0.0, 0.5)
+    sim.rng = Rng(0.0, 0.1)
     assert tick(ctx) == "break" and state(ctx)["forgotten"] == 0
     ctx.clock.advance(minutes=30)
     assert tick(ctx) == "fix"

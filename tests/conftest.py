@@ -147,7 +147,11 @@ class FakeGitHub:
         if m := re.fullmatch(r"/repos/[^/]+/[^/]+/pulls/(\d+)/merge", path):
             if self.merge_status != 200:
                 return httpx.Response(self.merge_status, json={"message": "not mergeable"})
-            self.merged.append(int(m.group(1)))
+            number = int(m.group(1))
+            self.merged.append(number)
+            if 0 <= number - 101 < len(self.opened):  # squash-слияние переносит файлы ветки в main
+                head = self.opened[number - 101]["head"]
+                self.files.update({("main", p): text for (b, p), text in list(self.files.items()) if b == head})
             return httpx.Response(200, json={"merged": True})
         if request.method == "POST" and re.fullmatch(r"/repos/[^/]+/[^/]+/pulls", path):
             self.opened.append(json.loads(request.content))
