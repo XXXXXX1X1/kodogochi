@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import engine
 from .clock import iso, parse
@@ -292,4 +292,8 @@ async def gh_setup(request: Request, installation_id: str = "", state: str = "")
         return templates.TemplateResponse(request, "setup.html", {
             "kind": "error", "message": "GitHub сейчас не отвечает. Обновите страницу через минуту."},
             status_code=502)
+    wizard = ctx.db.one("SELECT sid FROM setup_session WHERE state_hash = ? AND expires_at > ?",
+                        token_hash(state), iso(ctx.clock.now()))
+    if wizard is not None:
+        return RedirectResponse(f"/setup/{wizard['sid']}", status_code=303)
     return templates.TemplateResponse(request, "setup.html", {"kind": "done"})

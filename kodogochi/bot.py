@@ -23,7 +23,7 @@ from aiogram.types import (CallbackQuery, ChatMemberUpdated, InlineKeyboardButto
                            LinkPreviewOptions, Message)
 
 from .art import avatar_for_view
-from . import demo, qa
+from . import demo, qa, wizard
 from .clock import iso, parse
 from .digest import send_digest
 from .db import load_open_prs, load_pet, migrate_chat
@@ -51,6 +51,7 @@ HELP = """<b>Кодогочи</b>: слежу за сборками и PR в Git
 /me логин — привязать свой логин GitHub, чтобы я звал вас по имени
 /help — эта подсказка
 Пока админ не нажал /connect, чат не подключён: /pet, /ask, /me, /name и /tz ответят, что сначала нужен /connect.
+Подключить можно и без команд, по шагам на сайте проекта (кнопка «Завести питомца»), это необязательно.
 
 Под разбором падения есть кнопки: «Лог» (хвост лога), «Дифф» (коммит-подозреваемый), «Я чиню» (отметить, что вы \
 взялись), «Флак» (сборка нестабильна, здоровье не трогаю).
@@ -158,11 +159,33 @@ def unblock(ctx, chat_id: int) -> None:
 
 # ---------- группа ----------
 
+async def wizard_bind(message: Message, ctx, session) -> None:
+    """Группу к сессии мастера привязывает только администратор, и только одну."""
+    if session["chat_id"] not in (None, message.chat.id):
+        await message.reply("Эта ссылка уже привязана к другой группе. Начните заново на сайте.")
+        return
+    if not await is_admin(message, message.chat.id, message.from_user.id):
+        wizard.note_not_admin(ctx, session["sid"])
+        await message.reply("Питомца в группу должен добавить её администратор. Пусть откроет страницу "
+                            "подключения и нажмёт кнопку ещё раз.")
+        return
+    ensure_chat(ctx, message.chat.id, message.from_user.id)
+    wizard.attach_chat(ctx, session["sid"], message.chat.id, message.chat.title, message.from_user.id, session["name"])
+    name = session["name"] or DEFAULT_NAME
+    await message.reply(f"Привет! Я {html.escape(name)}. Вернись на сайт: остался один шаг, подключить GitHub.")
+
+
 @router.message(CommandStart(), F.chat.type.in_(GROUPS))
-async def group_start(message: Message, ctx):
+async def group_start(message: Message, command: CommandObject, ctx):
     unblock(ctx, message.chat.id)
+    payload = (command.args or "").strip()
+    session = wizard.find_session(ctx, payload) if payload else None
+    if session is not None:
+        await wizard_bind(message, ctx, session)
+        return
     await message.reply("Я Кодогочи, питомец команды. Слежу за сборками и PR в GitHub и объясняю, что сломалось. "
-                        "Администратор группы подключает репозитории командой /connect, все команды: /help.")
+                        "Администратор группы подключает репозитории командой /connect (или по шагам на сайте), "
+                        "все команды: /help.")
 
 
 @router.message(Command("help"))
@@ -184,7 +207,8 @@ async def group_connect(message: Message, ctx):
     token = create_state(ctx, message.chat.id, message.from_user.id)
     await message.reply(
         "Нажмите кнопку, выберите репозитории, за которыми мне следить, и вернитесь сюда. "
-        "Ничего копировать не нужно, ссылка действует 30 минут.",
+        "Ничего копировать не нужно, ссылка действует 30 минут. "
+        f"Настроить всё по шагам можно и на сайте, но это необязательно: {ctx.settings.public_url}/start",
         reply_markup=kb([InlineKeyboardButton(text="Подключить GitHub", url=install_url(app.creds.slug, token))]))
 
 

@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Завести питомца - Кодогочи{% endblock %}
+{% block head %}
+<meta name="referrer" content="no-referrer">
+<style>
+  .progress { display:flex; gap:8px; margin:0 0 20px; padding:0; list-style:none; }
+  .progress li { flex:1; text-align:center; font-weight:700; font-size:14px; padding:6px 0; border:2px solid var(--ink);
+                 border-radius:999px; background:#fff; color:var(--muted); }
+  .progress li.done { background:var(--ink); color:#fff; }
+  .progress li.now { background:#e9e4ff; color:var(--ink); }
+  .step.future { opacity:.45; }
+  .step h2 { display:flex; align-items:center; gap:10px; margin:0; }
+  .step .num { flex:none; width:30px; height:30px; border-radius:50%; border:2px solid var(--ink); display:inline-flex;
+               align-items:center; justify-content:center; font-size:15px; }
+  .step.done h2 { font-size:17px; }
+  .step .body { margin-top:14px; }
+  .step .body .pic { float:right; width:96px; height:96px; margin:0 0 8px 12px; }
+  .step .sum { margin:8px 0 0; }
+  .wiz-form { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0; }
+  .wiz-form input[type=text] { flex:1 1 200px; min-width:0; font:inherit; padding:10px 14px; border:2px solid var(--ink);
+                               border-radius:999px; background:#fff; color:var(--ink); }
+  button.btn { border:2px solid var(--ink); font:inherit; font-weight:700; cursor:pointer; }
+  button.btn:disabled { opacity:.45; cursor:default; }
+  .btn.wide { font-size:17px; padding:12px 22px; }
+  .note { border:2px solid var(--ink); border-radius:14px; padding:10px 14px; background:#fff6d6; margin:0 0 18px; }
+  .warn { border:2px solid var(--ink); border-radius:14px; padding:10px 14px; background:#ffe4e1; margin:12px 0; }
+  details { margin-top:14px; }
+  summary { cursor:pointer; color:var(--muted); font-weight:700; }
+  details ul { margin:8px 0 0; padding-left:20px; }
+  .acts { display:flex; flex-wrap:wrap; gap:12px; margin:14px 0 6px; clear:both; }
+  .acts form { margin:0; }
+  .code { display:block; margin:6px 0; padding:8px 10px; }
+  @media (max-width: 560px) { .step .body .pic { width:72px; height:72px; } }
+</style>
+{% endblock %}
+{% block body %}
+{% if expired %}
+<section class="card">
+  <h1>Эта страница подключения не найдена</h1>
+  <p>Ссылка устарела (она живёт сутки) или набрана с ошибкой. Ничего страшного, начни заново: это займёт пару минут.</p>
+  <a class="btn" href="/start">Начать заново</a>
+</section>
+{% else %}
+<div id="wz" data-sid="{{ sid }}" data-sig="{{ s.sig }}" data-step="{{ s.step }}">
+  <ol class="progress" aria-label="Шаги">
+    {% for i in (1, 2, 3, 4) %}<li class="{{ 'done' if s.step > i else 'now' if s.step == i else '' }}">{{ i }}</li>{% endfor %}
+  </ol>
+  {% if note %}<p class="note">{{ note }}</p>{% endif %}
+
+  <section class="card step {{ 'done' if s.step > 1 else '' }}">
+    <h2><span class="num">1</span>{% if s.step > 1 %}✅ Питомца зовут {{ s.name }}{% else %}Как зовут питомца?{% endif %}</h2>
+    {% if s.step == 1 %}
+    <div class="body">
+      <img class="pic" src="/static/pet/web/happy.webp" width="96" height="96" alt="Кодогочи доволен">
+      <p>Это имя увидит вся команда. Потом его можно поменять командой /name в группе.</p>
+      <form class="wiz-form" method="post" action="/setup/{{ sid }}/name">
+        <input type="text" name="name" maxlength="32" required autofocus placeholder="Например, Бублик" value="{{ s.name or '' }}" aria-label="Имя питомца">
+        <button class="btn" type="submit">Дальше</button>
+      </form>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card step {{ 'done' if s.step > 2 else 'future' if s.step < 2 else '' }}">
+    <h2><span class="num">2</span>{% if s.step > 2 %}✅ Группа{% if s.group_title %} "{{ s.group_title }}"{% else %} подключена{% endif %}{% else %}Добавь бота в группу команды{% endif %}</h2>
+    {% if s.step == 2 %}
+    <div class="body">
+      <img class="pic" src="/static/pet/web/thinking.webp" width="96" height="96" alt="Кодогочи ждёт">
+      {% if s.bot_username %}
+      <p>Нажми кнопку, выбери группу команды и подтверди. Бота должен добавить администратор группы. Эта страница сама увидит, что всё получилось.</p>
+      <p><a class="btn wide" href="https://t.me/{{ s.bot_username }}?startgroup={{ sid }}">Добавить бота в группу</a></p>
+      {% else %}
+      <p>Бот ещё запускается. Обнови страницу через минуту.</p>
+      {% endif %}
+      {% if s.hint %}<p class="warn">{{ s.hint }}</p>{% endif %}
+      <p class="muted">Ждём, пока бот появится в группе...</p>
+      <details>
+        <summary>Не получается?</summary>
+        <ul>
+          <li>Бота должен добавлять администратор группы. Если ты не админ, перешли эту страницу админу.</li>
+          <li>После добавления бот должен появиться в списке участников группы.</li>
+          <li>Если бот уже был в группе, напиши в ней: <code class="code">/start {{ sid }}</code></li>
+          <li>Ничего не происходит больше минуты: открой группу и проверь, что бот не удалён.</li>
+        </ul>
+      </details>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card step {{ 'done' if s.step > 3 else 'future' if s.step < 3 else '' }}">
+    <h2><span class="num">3</span>{% if s.step > 3 %}✅ GitHub подключён{% else %}Подключи GitHub{% endif %}</h2>
+    {% if s.step > 3 %}
+    {% for repo in s.repos %}<p class="sum">✅ {{ repo }} (только чтение)</p>{% endfor %}
+    {% elif s.step == 3 %}
+    <div class="body">
+      <img class="pic" src="/static/pet/web/thinking.webp" width="96" height="96" alt="Кодогочи ждёт">
+      {% if s.app_ready %}
+      <p>Бот в группе, осталось дать ему читать сборки. Нажми кнопку, выбери репозитории и нажми Install. Приложение только читает логи сборок, коммиты и PR, ничего не меняет.</p>
+      <p><a class="btn wide" href="/setup/{{ sid }}/github">Подключить GitHub</a></p>
+      <p class="muted">Ждём возвращения из GitHub...</p>
+      {% else %}
+      <p>Сервис ещё настраивается: приложение GitHub пока не создано. Загляни позже, эта ссылка будет жить сутки.</p>
+      {% endif %}
+      <details>
+        <summary>Не получается?</summary>
+        <ul>
+          <li>На странице GitHub выбери Only select repositories и отметь репозиторий, за которым следить.</li>
+          <li>Приложение только читает логи сборок, коммиты и PR. Менять код оно не умеет.</li>
+          <li>Если GitHub не вернул тебя сюда, подожди несколько секунд: страница обновится сама.</li>
+          <li>Нужны права владельца репозитория или организации. Если их нет, попроси того, у кого они есть, открыть эту же страницу.</li>
+        </ul>
+      </details>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card step {{ '' if s.step == 4 else 'future' }}" id="check">
+    <h2><span class="num">4</span>Проверь, что всё работает</h2>
+    {% if s.step == 4 %}
+    <div class="body">
+      <img class="pic" src="/static/pet/web/proud.webp" width="96" height="96" alt="Кодогочи гордится">
+      <p>Питомец уже в группе и следит за репозиториями. Пусть поздоровается и покажет, как выглядит разбор поломки.</p>
+      <div class="acts">
+        <form method="post" action="/setup/{{ sid }}/greet"><button class="btn" type="submit"{% if s.greet_left <= 0 %} disabled{% endif %}>Прислать приветствие</button></form>
+        <form method="post" action="/setup/{{ sid }}/example"><button class="btn light" type="submit"{% if s.example_left <= 0 %} disabled{% endif %}>Показать пример разбора</button></form>
+      </div>
+      <p class="muted">Пример помечен как пример, настоящих поломок он не создаёт. Каждую кнопку можно нажать до 3 раз.</p>
+      <details>
+        <summary>Не получается?</summary>
+        <ul>
+          <li>Сообщение не пришло: проверь, что бот всё ещё в группе и ему можно писать.</li>
+          <li>Подожди пару секунд, Telegram иногда задерживает картинки.</li>
+        </ul>
+      </details>
+    </div>
+    {% endif %}
+  </section>
+
+  {% if s.step == 4 %}
+  <section class="card">
+    <h2>Готово!</h2>
+    <p>Страница питомца: <a href="{{ s.pet_url }}">{{ s.pet_url }}</a></p>
+    <h2>Что дальше</h2>
+    <ul>
+      <li>Пусть участники группы напишут <code>/me логин-github</code>, чтобы питомец звал их по имени.</li>
+      <li>Спросить про сборки и PR можно так: <code>/ask что упало в последней сборке?</code> или просто ответить на сообщение питомца.</li>
+      <li>Это всё. Дальше питомец сам напишет, когда что-то сломается.</li>
+    </ul>
+  </section>
+  {% endif %}
+</div>
+<script>
+(function () {
+  var box = document.getElementById("wz");
+  if (!box) { return; }
+  function poll() {
+    if (document.hidden || (box.dataset.step !== "2" && box.dataset.step !== "3")) { return; }
+    fetch("/setup/" + box.dataset.sid + "/status", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (st) {
+        if (!st || st.sig === box.dataset.sig) { return null; }
+        return fetch(location.pathname + location.search, { cache: "no-store" })
+          .then(function (r) { return r.text(); })
+          .then(function (text) {
+            var fresh = new DOMParser().parseFromString(text, "text/html").getElementById("wz");
+            if (!fresh) { return; }
+            var open = Array.prototype.map.call(box.querySelectorAll("details"), function (d) { return d.open; });
+            box.dataset.sig = fresh.dataset.sig;
+            box.dataset.step = fresh.dataset.step;
+            box.innerHTML = fresh.innerHTML;
+            box.querySelectorAll("details").forEach(function (d, i) { d.open = !!open[i]; });
+          });
+      })
+      .catch(function () {});
+  }
+  setInterval(poll, 2000);
+})();
+</script>
+{% endif %}
+{% endblock %}

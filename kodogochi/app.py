@@ -38,6 +38,7 @@ from .sim import Sim
 from .sim_scenarios import load as load_scenarios
 from .settings import Settings, load_settings
 from .web import router as web_router
+from .wizard import router as wizard_router
 from .webhook import router as webhook_router
 
 log = logging.getLogger("kodogochi")
@@ -138,7 +139,7 @@ def purge(ctx: Ctx) -> None:
         c.execute("DELETE FROM daily_quota WHERE local_date < ?", (edge[:10],))
         c.execute("DELETE FROM chat WHERE status = 'disabled' AND disabled_at < ?", (edge,))
         c.execute("DELETE FROM delivery WHERE received_at < ?", (iso(now - timedelta(days=7)),))
-        for table in ("install_state", "manifest_state", "admin_session"):
+        for table in ("install_state", "manifest_state", "admin_session", "setup_session"):
             c.execute(f"DELETE FROM {table} WHERE expires_at < ?", (iso(now),))
 
 
@@ -256,5 +257,6 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
     app.include_router(webhook_router)
     app.include_router(install_router)
     app.include_router(admin_router)
+    app.include_router(wizard_router)
     app.include_router(web_router)
     return app

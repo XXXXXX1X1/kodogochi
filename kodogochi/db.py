@@ -64,6 +64,22 @@ CREATE TABLE IF NOT EXISTS install_state (
     used_at TEXT
 );
 
+-- Мастер подключения на сайте. sid лежит в ссылке и служит ключом доступа; state_hash - последний state установки
+-- App, выданный этой сессии: по нему /gh/setup возвращает человека в мастер.
+CREATE TABLE IF NOT EXISTS setup_session (
+    sid TEXT PRIMARY KEY,
+    name TEXT CHECK (name IS NULL OR length(name) BETWEEN 1 AND 32),
+    chat_id INTEGER REFERENCES chat (chat_id) ON DELETE SET NULL ON UPDATE CASCADE,
+    chat_title TEXT,
+    tg_user_id INTEGER,
+    hint TEXT,
+    state_hash TEXT,
+    greet_count INTEGER NOT NULL DEFAULT 0,
+    example_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS manifest_state (
     token_hash TEXT PRIMARY KEY,
     role TEXT NOT NULL CHECK (role IN ('main', 'demo')),
