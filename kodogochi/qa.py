@@ -29,7 +29,7 @@ MAX_TURNS = 4
 MAX_TOKENS = 2000
 TOTAL_TIMEOUT = 120.0
 PER_USER, USER_WINDOW = 5, timedelta(minutes=10)
-PER_CHAT_DAY = 40
+PER_CHAT_DAY = 25
 QUESTION_LIMIT = 500
 ANSWER_LIMIT = 900
 RESULT_LIMIT = 6000
@@ -200,7 +200,8 @@ async def _converse(ctx, chat, question: str, incident_id: int | None) -> str:
     analyst, tools = ctx.analyst, Tools(ctx, chat)
     messages: list = [{"role": "user", "content": _prompt(ctx, chat, question, incident_id)}]
     for _ in range(MAX_TURNS):
-        response = await analyst.call("qa", analyst.qa_system, messages, MAX_TOKENS, tools=CACHED_TOOLS)
+        response = await analyst.call("qa", analyst.qa_system, messages, MAX_TOKENS, tools=CACHED_TOOLS,
+                                      chat_id=chat["chat_id"])
         if response.stop_reason == "end_turn":
             text = "".join(b.text for b in response.content if b.type == "text")
             return prose(text, "answer", ANSWER_LIMIT, required=True)
@@ -221,7 +222,7 @@ async def answer(ctx, chat, user_id: int, question: str, incident_id: int | None
     question = question.strip()
     if len(question) > QUESTION_LIMIT:
         return MESSAGES["long"]
-    if (note := ctx.analyst.blocked(chat["llm_mode"] == "full")) is not None:
+    if (note := ctx.analyst.blocked(chat["llm_mode"] == "full", "qa", chat["chat_id"])) is not None:
         return MESSAGES[note]
     if (refusal := limit_message(ctx.db, ctx.clock, chat, user_id)) is not None:
         return refusal

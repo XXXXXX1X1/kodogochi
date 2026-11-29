@@ -47,10 +47,10 @@ GROUP_COMMANDS = [BotCommand(command="pet", description="Как там пито�
                   BotCommand(command="break", description="Демо: сломать сборку"),
                   BotCommand(command="fix", description="Демо: починить"),
                   BotCommand(command="ask", description="Спросить про сборки и PR: /ask вопрос"),
-                  BotCommand(command="digest", description="Итоги за сутки"),
                   BotCommand(command="me", description="Привязать свой логин GitHub: /me логин"),
                   BotCommand(command="help", description="Что я умею")]
 ADMIN_COMMANDS = GROUP_COMMANDS + [
+    BotCommand(command="digest", description="Итоги за сутки"),
     BotCommand(command="connect", description="Подключить GitHub"),
     BotCommand(command="deep", description="Разбор с ИИ: /deep on или off"),
     BotCommand(command="name", description="Назвать питомца"),
@@ -78,7 +78,6 @@ class Ctx:
     code_fails: dict[int, list[datetime]] = field(default_factory=dict)
     setup_hits: dict[str, list[datetime]] = field(default_factory=dict)
     admin_fails: dict[str, list[datetime]] = field(default_factory=dict)
-    digest_asked: dict[int, datetime] = field(default_factory=dict)
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -133,6 +132,7 @@ def purge(ctx: Ctx) -> None:
         c.execute("DELETE FROM incident WHERE status = 'resolved' AND resolved_at < ?", (edge,))
         c.execute("UPDATE incident SET log_tail = NULL WHERE opened_at < ?", (iso(now - LOG_RETENTION),))
         c.execute("DELETE FROM llm_usage WHERE day < ?", (edge[:10],))
+        c.execute("DELETE FROM llm_chat_usage WHERE day < ?", (edge[:10],))
         c.execute("DELETE FROM qa_log WHERE asked_at < ?", (iso(now - timedelta(days=2)),))
         c.execute("DELETE FROM daily_quota WHERE local_date < ?", (edge[:10],))
         c.execute("DELETE FROM chat WHERE status = 'disabled' AND disabled_at < ?", (edge,))

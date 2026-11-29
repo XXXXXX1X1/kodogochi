@@ -178,6 +178,14 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 );
 
 -- Вопросы агенту: по ним считаются лимиты на человека и на чат.
+-- Траты на Claude по чатам: один чат не должен съесть общий потолок.
+CREATE TABLE IF NOT EXISTS llm_chat_usage (
+    day TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, chat_id)
+);
+
 CREATE TABLE IF NOT EXISTS qa_log (
     chat_id INTEGER NOT NULL REFERENCES chat (chat_id) ON DELETE CASCADE ON UPDATE CASCADE,
     tg_user_id INTEGER NOT NULL,

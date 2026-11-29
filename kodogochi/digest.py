@@ -69,7 +69,8 @@ async def send_digest(ctx, chat) -> bool:
     stats = collect(ctx.db, chat_id, now)
     phrase = None
     if stats["failures"] or stats["fixed"]:
-        phrase = await ctx.analyst.summarize_digest(stats, allowed=chat["llm_mode"] == "full")
+        phrase = await ctx.analyst.summarize_digest(stats, allowed=chat["llm_mode"] == "full",
+                                                   chat_id=chat_id)
     try:
         await ctx.avatars.send(ctx.bot, chat_id, avatar_for(stats), text(chat["name"], stats, phrase))
     except TelegramForbiddenError:

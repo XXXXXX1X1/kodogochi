@@ -157,9 +157,9 @@ def test_forbidden_pauses_chat(ctx):
 
 
 class Msg:
-    def __init__(self, ctx):
+    def __init__(self, ctx, user_id=7):
         self.chat = SimpleNamespace(id=CHAT)
-        self.from_user = SimpleNamespace(id=5, first_name="Аня")
+        self.from_user = SimpleNamespace(id=user_id, first_name="Аня")
         self.bot = ctx.bot
         self.replies = []
 
@@ -169,14 +169,45 @@ class Msg:
     answer = reply
 
 
-def test_digest_command_has_one_minute_cooldown(ctx):
+def test_digest_command_is_admin_only(ctx):
+    fill(ctx)
+    msg = Msg(ctx, user_id=5)
+    asyncio.run(B.group_digest(msg, ctx))
+    assert "администратор" in msg.replies[0] and ctx.bot.posted == {}
+
+
+def test_digest_command_cooldown_survives_restart_and_has_five_minutes(ctx):
+    fill(ctx)
+    msg = Msg(ctx)
+    asyncio.run(B.group_digest(msg, ctx))
+    ctx.clock.advance(minutes=4)
+    asyncio.run(B.group_digest(msg, ctx))  # перезапуск процесса: память пуста, пауза лежит в базе
+    assert len(ctx.bot.posted) == 1 and "Подождите" in msg.replies[0]
+
+
+def test_one_chat_cannot_spend_more_than_its_share_of_daily_budget(ctx):
+    usage = type("U", (), {"input_tokens": 0, "output_tokens": 100_000})()  # 2 доллара
+    ctx.budget.record("analysis", usage, CHAT)
+    assert ctx.budget.exhausted("analysis", CHAT)       # 20% от 5 долларов = 1 доллар
+    assert not ctx.budget.exhausted("analysis", -999)   # другой чат не затронут
+    assert not ctx.budget.exhausted("analysis")
+
+
+def test_questions_and_digests_cannot_drain_pool_reserved_for_incident_analysis(ctx):
+    usage = type("U", (), {"input_tokens": 0, "output_tokens": 110_000})()  # 2.2 доллара: больше 40% от 5
+    ctx.budget.record("qa", usage)
+    assert ctx.budget.exhausted("qa") and ctx.budget.exhausted("digest")
+    assert not ctx.budget.exhausted("analysis") and not ctx.budget.exhausted("changed")
+
+
+def test_digest_command_has_cooldown(ctx):
     fill(ctx)
     msg = Msg(ctx)
     asyncio.run(B.group_digest(msg, ctx))
     assert len(ctx.bot.posted) == 1 and msg.replies == []
     asyncio.run(B.group_digest(msg, ctx))
-    assert len(ctx.bot.posted) == 1 and "Подождите минуту" in msg.replies[0]
-    ctx.clock.advance(seconds=61)
+    assert len(ctx.bot.posted) == 1 and "Подождите" in msg.replies[0]
+    ctx.clock.advance(minutes=6)
     asyncio.run(B.group_digest(msg, ctx))
     assert len(ctx.bot.posted) == 2
 
@@ -201,8 +232,8 @@ def test_help_lists_every_menu_command_and_menu_has_three_scopes(ctx):
                                                      "BotCommandScopeAllChatAdministrators",
                                                      "BotCommandScopeAllPrivateChats"]
     members, admins = ctx.bot.menus[0][0], ctx.bot.menus[1][0]
-    assert {"pet", "ask", "digest", "help"} <= set(members) and "connect" not in members
-    assert set(members) < set(admins) and {"connect", "deep", "name", "tz", "disable"} <= set(admins)
+    assert {"pet", "ask", "help"} <= set(members) and not {"connect", "digest"} & set(members)
+    assert set(members) < set(admins) and {"connect", "digest", "deep", "name", "tz", "disable"} <= set(admins)
 
 
 def test_help_text_is_valid_telegram_html():

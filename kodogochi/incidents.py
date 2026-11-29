@@ -268,7 +268,8 @@ class IncidentService:
             collected.append(await self._collect(row, repo, base))
             return await ctx.analyst.analyze(
                 collected[0], repo=label, workflow=row["workflow_name"], branch=row["branch"],
-                head_sha=row["head_sha"], attempts=row["attempts"], allowed=chat["llm_mode"] == "full")
+                head_sha=row["head_sha"], attempts=row["attempts"], allowed=chat["llm_mode"] == "full",
+                chat_id=chat["chat_id"])
 
         try:
             outcome = await asyncio.wait_for(work(), ANALYSIS_DEADLINE)
@@ -345,7 +346,8 @@ class IncidentService:
             fit_patches([commit])
             fields.update(fix_author=commit.author, fix_subject=commit.subject)
             fields["changed_text"] = await self.ctx.analyst.summarize_fix(
-                commit.subject, IncidentContext(commits=[commit]), allowed=chat["llm_mode"] == "full")
+                commit.subject, IncidentContext(commits=[commit]), allowed=chat["llm_mode"] == "full",
+                chat_id=chat["chat_id"])
         except (GitHubError, httpx.HTTPError) as exc:
             log.warning("incident %s: fix commit unavailable (%s)", row["id"], type(exc).__name__)
             gone = isinstance(exc, GitHubError) and exc.status in (404, 410, 422)  # коммита больше нет

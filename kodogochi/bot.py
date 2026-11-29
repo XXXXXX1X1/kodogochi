@@ -24,7 +24,7 @@ from aiogram.types import (CallbackQuery, ChatMemberUpdated, InlineKeyboardButto
 
 from .art import avatar_for_view
 from . import demo, qa
-from .clock import iso
+from .clock import iso, parse
 from .digest import send_digest
 from .db import load_open_prs, load_pet, migrate_chat
 from .github import GitHubError
@@ -40,7 +40,7 @@ DEFAULT_NAME = "Кодогочи"
 LOGIN_RE = re.compile(r"^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$", re.I)
 VIEW_TEXT = {"dead": "умер 🪦", "sleeping": "спит 😴", "sick": "болеет 🤒", "sad": "грустит 😔", "ok": "бодр 😊"}
 GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
-DIGEST_COOLDOWN = timedelta(minutes=1)
+DIGEST_COOLDOWN = timedelta(minutes=5)
 
 HELP = """<b>Кодогочи</b>: слежу за сборками и PR в GitHub. Упала сборка — разберу лог и коммиты и скажу, что сломалось, \
 чей коммит и что делать. Починили — поправлю то же сообщение.
@@ -48,7 +48,6 @@ HELP = """<b>Кодогочи</b>: слежу за сборками и PR в Git
 <b>Всем</b>
 /pet — как там питомец: здоровье, красные сборки, PR без ревью
 /ask вопрос — спросить меня про сборки и PR (или просто ответьте на моё сообщение)
-/digest — итоги за сутки
 /me логин — привязать свой логин GitHub, чтобы я звал вас по имени
 /help — эта подсказка
 
@@ -57,6 +56,7 @@ HELP = """<b>Кодогочи</b>: слежу за сборками и PR в Git
 /fix или кнопка «Починить» — он же чинит (после любого из двух действий пауза 5 минут)
 
 <b>Администратору группы</b>
+/digest — итоги за сутки прямо сейчас (утром они приходят сами)
 /connect — подключить репозитории GitHub
 /deep on или /deep off — разбор с ИИ (для приватных репозиториев выключен по умолчанию)
 /name имя — назвать питомца
@@ -228,16 +228,20 @@ async def reply_to_bot(message: Message, ctx):
 
 @router.message(Command("digest"), F.chat.type.in_(GROUPS))
 async def group_digest(message: Message, ctx):
+    if not await is_admin(message, message.chat.id, message.from_user.id):
+        await message.reply("Сводку по запросу присылает администратор группы. Утром она приходит сама.")
+        return
     chat = ctx.db.one("SELECT * FROM chat WHERE chat_id = ? AND status = 'active'", message.chat.id)
     if chat is None:
         await message.reply("Сначала подключите GitHub: /connect")
         return
     now = ctx.clock.now()
-    last = ctx.digest_asked.get(chat["chat_id"])
+    key = f"digest_asked:{chat['chat_id']}"
+    last = parse(ctx.db.meta(key)) if ctx.db.meta(key) else None  # в базе: перезапуск не обнуляет паузу
     if last is not None and now - last < DIGEST_COOLDOWN:
-        await message.reply("Только что присылал сводку, она выше. Подождите минуту.")
+        await message.reply("Только что присылал сводку, она выше. Подождите несколько минут.")
         return
-    ctx.digest_asked[chat["chat_id"]] = now
+    ctx.db.set_meta(key, iso(now))
     await send_digest(ctx, chat)
 
 

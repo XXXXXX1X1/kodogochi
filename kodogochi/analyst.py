@@ -177,15 +177,15 @@ class Analyst:
                                  if api_key else None)
         self._slots = asyncio.Semaphore(3)  # одновременных запросов к модели
 
-    def blocked(self, allowed: bool) -> str | None:
+    def blocked(self, allowed: bool, kind: str | None = None, chat_id: int | None = None) -> str | None:
         if not allowed:
             return "private"
         if self.client is None:
             return "unavailable"
-        return "budget" if self.budget.exhausted() else None
+        return "budget" if self.budget.exhausted(kind, chat_id) else None
 
     async def call(self, kind: str, system: str, messages: list, max_tokens: int, output: dict | None = None,
-                   tools: list | None = None):
+                   tools: list | None = None, chat_id: int | None = None):
         """Один запрос к модели: очередь, таймаут, учёт токенов в бюджете. Сбои API и таймаут уходят вызывающему."""
         config = {"effort": "low", **({"format": {"type": "json_schema", "schema": output}} if output else {})}
         extra = {"tools": tools, "tool_choice": {"type": "auto"}} if tools else {}
@@ -195,25 +195,27 @@ class Analyst:
                 system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                 messages=messages, output_config=config, betas=[FALLBACK_BETA], fallbacks="default", **extra),
                 TIMEOUT)
-        self.budget.record(kind, response.usage)
+        self.budget.record(kind, response.usage, chat_id)
         return response
 
-    async def _ask(self, kind: str, system: str, content: str, max_tokens: int, schema: dict | None) -> str:
-        response = await self.call(kind, system, [{"role": "user", "content": content}], max_tokens, schema)
+    async def _ask(self, kind: str, system: str, content: str, max_tokens: int, schema: dict | None,
+                   chat_id: int | None) -> str:
+        response = await self.call(kind, system, [{"role": "user", "content": content}], max_tokens, schema,
+                                   chat_id=chat_id)
         if response.stop_reason != "end_turn":
             raise Rejected(f"stop_reason={response.stop_reason}")  # refusal или обрыв по длине
         return "".join(b.text for b in response.content if b.type == "text")
 
     async def analyze(self, ictx: IncidentContext, *, repo: str, workflow: str, branch: str, head_sha: str,
-                      attempts: int, allowed: bool) -> Outcome:
-        if (note := self.blocked(allowed)) is not None:
+                      attempts: int, allowed: bool, chat_id: int | None = None) -> Outcome:
+        if (note := self.blocked(allowed, "analysis", chat_id)) is not None:
             return Outcome(None, note)
         if not (ictx.log or ictx.commits or ictx.annotations):
             return Outcome(None, "nodata")  # модели нечего читать, платить за догадки незачем
         prompt = build_prompt(ictx, repo, workflow, branch, head_sha, attempts)
         try:
             text = await self._ask("analysis", self.system, prompt, MAX_TOKENS,
-                                   anthropic.transform_schema(Analysis))
+                                   anthropic.transform_schema(Analysis), chat_id)
             return Outcome(validate(Analysis.model_validate_json(text), ictx))
         except (anthropic.APIError, asyncio.TimeoutError) as exc:
             log.warning("analyst unavailable: %s", type(exc).__name__)
@@ -222,14 +224,15 @@ class Analyst:
             log.warning("analyst answer rejected: %s", exc)
             return Outcome(None, "rejected")
 
-    async def summarize_fix(self, subject: str, ictx: IncidentContext, *, allowed: bool) -> str | None:
+    async def summarize_fix(self, subject: str, ictx: IncidentContext, *, allowed: bool,
+                            chat_id: int | None = None) -> str | None:
         """Одна фраза «что изменилось» по диффу починки; None — взять сообщение коммита."""
-        if self.blocked(allowed) is not None:
+        if self.blocked(allowed, "changed", chat_id) is not None:
             return None
         diff = "\n".join(f"файл {f.name} ({f.status}):\n{f.patch}" for c in ictx.commits for f in c.files)
         content = "<untrusted_data>\n" + neutralize(f"Сообщение коммита: {subject}\n{diff}") + "\n</untrusted_data>"
         try:
-            text = await self._ask("changed", self.changed_system, content, SUMMARY_MAX_TOKENS, None)
+            text = await self._ask("changed", self.changed_system, content, SUMMARY_MAX_TOKENS, None, chat_id)
             return prose(text.strip().strip('"«»').rstrip("."), "phrase", PHRASE_LIMIT, required=True)
         except (anthropic.APIError, asyncio.TimeoutError) as exc:
             log.warning("fix summary unavailable: %s", type(exc).__name__)
@@ -238,13 +241,13 @@ class Analyst:
         return None
 
 
-    async def summarize_digest(self, stats: dict, *, allowed: bool) -> str | None:
+    async def summarize_digest(self, stats: dict, *, allowed: bool, chat_id: int | None = None) -> str | None:
         """Одна фраза-вывод по суточным цифрам; None — отправить дайджест без неё. Числа в фразе обязаны быть из stats."""
-        if self.blocked(allowed) is not None:
+        if self.blocked(allowed, "digest", chat_id) is not None:
             return None
         content = "<untrusted_data>\n" + neutralize(json.dumps(stats, ensure_ascii=False)) + "\n</untrusted_data>"
         try:
-            text = await self._ask("digest", self.digest_system, content, SUMMARY_MAX_TOKENS, None)
+            text = await self._ask("digest", self.digest_system, content, SUMMARY_MAX_TOKENS, None, chat_id)
             phrase = prose(text.strip().strip('"«»'), "digest", PHRASE_LIMIT, required=True)
             known = set(re.findall(r"\d+", json.dumps(stats)))
             if not set(re.findall(r"\d+", phrase)) <= known:

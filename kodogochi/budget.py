@@ -9,6 +9,9 @@ from .clock import Clock
 from .db import Database
 
 PRICE_IN, PRICE_CACHE_WRITE, PRICE_CACHE_READ, PRICE_OUT = 4.0, 5.0, 0.2, 20.0
+CHAT_SHARE = 0.2   # доля суточного потолка, которую может потратить один чат
+CHAT_KINDS = ("qa", "digest")  # вопросы и дайджесты идут из отдельного пула: разборы падений они не вытесняют
+CHAT_KINDS_SHARE = 0.4
 
 
 class Budget:
@@ -22,10 +25,22 @@ class Budget:
         row = self.db.one("SELECT COALESCE(SUM(usd), 0) AS usd FROM llm_usage WHERE day = ?", self._day())
         return float(row["usd"])
 
-    def exhausted(self) -> bool:
-        return self.spent_today() >= self.daily_usd
+    def exhausted(self, kind: str | None = None, chat_id: int | None = None) -> bool:
+        """Общий потолок; для вопросов и дайджестов ещё их пул, для чата ещё его доля."""
+        if self.spent_today() >= self.daily_usd:
+            return True
+        if kind in CHAT_KINDS:
+            marks = ", ".join("?" * len(CHAT_KINDS))
+            row = self.db.one(f"SELECT COALESCE(SUM(usd), 0) AS usd FROM llm_usage WHERE day = ? AND kind IN ({marks})",
+                              self._day(), *CHAT_KINDS)
+            if row["usd"] >= self.daily_usd * CHAT_KINDS_SHARE:
+                return True
+        if chat_id is not None:
+            row = self.db.one("SELECT usd FROM llm_chat_usage WHERE day = ? AND chat_id = ?", self._day(), chat_id)
+            return row is not None and row["usd"] >= self.daily_usd * CHAT_SHARE
+        return False
 
-    def record(self, kind: str, usage) -> None:
+    def record(self, kind: str, usage, chat_id: int | None = None) -> None:
         """usage — поле usage ответа Anthropic."""
         fresh = usage.input_tokens or 0
         write = getattr(usage, "cache_creation_input_tokens", None) or 0
@@ -38,3 +53,7 @@ class Budget:
                 " ON CONFLICT (day, kind) DO UPDATE SET in_tok = in_tok + excluded.in_tok,"
                 " out_tok = out_tok + excluded.out_tok, usd = usd + excluded.usd",
                 (self._day(), kind, fresh + write + read, out, usd))
+            if chat_id is not None:
+                c.execute("INSERT INTO llm_chat_usage (day, chat_id, usd) VALUES (?, ?, ?)"
+                          " ON CONFLICT (day, chat_id) DO UPDATE SET usd = usd + excluded.usd",
+                          (self._day(), chat_id, usd))
