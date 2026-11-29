@@ -77,6 +77,7 @@ class Ctx:
     apps: dict[str, GitHubApp] = field(default_factory=dict)
     code_fails: dict[int, list[datetime]] = field(default_factory=dict)
     setup_hits: dict[str, list[datetime]] = field(default_factory=dict)
+    admin_fails: dict[str, list[datetime]] = field(default_factory=dict)
     digest_asked: dict[int, datetime] = field(default_factory=dict)
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -136,7 +137,7 @@ def purge(ctx: Ctx) -> None:
         c.execute("DELETE FROM daily_quota WHERE local_date < ?", (edge[:10],))
         c.execute("DELETE FROM chat WHERE status = 'disabled' AND disabled_at < ?", (edge,))
         c.execute("DELETE FROM delivery WHERE received_at < ?", (iso(now - timedelta(days=7)),))
-        for table in ("install_state", "manifest_state"):
+        for table in ("install_state", "manifest_state", "admin_session"):
             c.execute(f"DELETE FROM {table} WHERE expires_at < ?", (iso(now),))
 
 

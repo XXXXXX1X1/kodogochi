@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS manifest_state (
     used_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS admin_session (
+    token_hash TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS delivery (
     delivery_id TEXT PRIMARY KEY,
     received_at TEXT NOT NULL

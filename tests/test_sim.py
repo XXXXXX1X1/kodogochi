@@ -15,7 +15,7 @@ from kodogochi.ghapp import save_creds
 from kodogochi.sim import Refused
 from kodogochi.sim_scenarios import PERSONAS, load
 
-from .conftest import PEM, make_chat, repo_info, sha
+from .conftest import ADMIN_KEY, PEM, make_chat, repo_info, sha
 from .test_install import Msg
 
 DEMO, REPO_ID, DEMO_INST, MAIN_INST = -5005, 88, 700, 901
@@ -476,9 +476,10 @@ def test_demo_when_demo_app_is_not_installed(ctx, gh, fresh):
 
 def test_admin_page_shows_the_demo_code(client, ctx, gh, fresh):
     code = demo.demo_code(ctx)
-    assert f"/demo {code}" in client.get("/admin?key=adm-key").text
+    client.post("/admin/login", data={"key": ADMIN_KEY})
+    assert f"/demo {code}" in client.get("/admin").text
     ctx.apps.pop("demo")
-    assert "/demo " not in client.get("/admin?key=adm-key").text
+    assert "/demo " not in client.get("/admin").text
 
 
 # ---------- кнопки, /sim, тишина ----------

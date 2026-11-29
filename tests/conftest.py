@@ -23,6 +23,7 @@ CHAT = -1001
 INSTALLATION = 900
 REPO_ID = 42
 WH_SECRET = "whsec-main"
+ADMIN_KEY = "adm-key-" + "k" * 32
 # понедельник, 10:00 по Новосибирску (UTC+7)
 START = datetime(2026, 11, 23, 3, 0, tzinfo=timezone.utc)
 
@@ -283,7 +284,7 @@ def gh():
 
 @pytest.fixture
 def ctx(tmp_path, gh):
-    settings = load_settings({"DATA_DIR": str(tmp_path), "PUBLIC_URL": "https://pet.test", "ADMIN_KEY": "adm-key"})
+    settings = load_settings({"DATA_DIR": str(tmp_path), "PUBLIC_URL": "https://pet.test", "ADMIN_KEY": ADMIN_KEY})
     save_creds(settings.secrets_dir, "main", {"id": 1234, "slug": "kodogochi", "pem": PEM,
                                               "webhook_secret": WH_SECRET, "client_id": "Iv1.x"})
     clock = ManualClock(START)
@@ -323,7 +324,7 @@ def make_chat(ctx, chat_id=CHAT, installation_id=INSTALLATION, repo_id=REPO_ID, 
 @pytest.fixture
 def client(ctx):
     app = create_app(ctx.settings, ctx=ctx, background=False)
-    with TestClient(app) as tc:
+    with TestClient(app, base_url=ctx.settings.public_url) as tc:
         yield tc
 
 

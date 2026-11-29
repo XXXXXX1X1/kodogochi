@@ -63,8 +63,13 @@ class Settings:
         return Rules(**{**data["rules"], **data["demo"]})
 
 
+MIN_ADMIN_KEY = 32
+
+
 def load_settings(env: dict[str, str] | None = None) -> Settings:
     env = dict(os.environ if env is None else env)
+    if env.get("ADMIN_KEY") and len(env["ADMIN_KEY"]) < MIN_ADMIN_KEY:
+        raise ValueError(f"ADMIN_KEY короче {MIN_ADMIN_KEY} символов")
     data_dir = Path(env.get("DATA_DIR", str(ROOT / "data")))
     return Settings(
         bot_token=env.get("BOT_TOKEN") or None,

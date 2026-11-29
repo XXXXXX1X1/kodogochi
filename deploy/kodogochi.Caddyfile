@@ -7,5 +7,16 @@ kodogochi.jarvis-nsk.online {
 	request_body {
 		max_size 3MB
 	}
+	log {
+		format filter {
+			wrap console
+			fields {
+				request>uri query {
+					replace code REDACTED
+					replace state REDACTED
+				}
+			}
+		}
+	}
 	reverse_proxy kodogochi:8000
 }

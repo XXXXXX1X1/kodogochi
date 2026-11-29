@@ -5,6 +5,12 @@
   <h1>GitHub App</h1>
   {% if error %}
   <p>{{ error }}</p>
+  {% endif %}
+  {% if login %}
+  <form method="post" action="/admin/login">
+    <p><input type="password" name="key" autocomplete="current-password" placeholder="Ключ администратора" required></p>
+    <button class="btn" type="submit">Войти</button>
+  </form>
   {% elif done %}
   <p><b>Готово.</b> Приложение <code>{{ done.slug }}</code> создано, ключи сохранены на сервере.</p>
   {% if done.role == "demo" %}
@@ -14,7 +20,7 @@
   {% else %}
   <p>Пользователи подключают команды командой <code>/connect</code> в Telegram-группе.</p>
   {% endif %}
-  {% else %}
+  {% elif not error %}
   {% for r in roles %}
   <div style="margin:14px 0">
     {% if r.action %}
