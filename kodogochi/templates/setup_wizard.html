@@ -125,6 +125,7 @@
         <form method="post" action="/setup/{{ sid }}/example"><button class="btn light" type="submit"{% if s.example_left <= 0 %} disabled{% endif %}>Показать пример разбора</button></form>
       </div>
       <p class="muted">Пример помечен как пример, настоящих поломок он не создаёт. Каждую кнопку можно нажать до 3 раз.</p>
+      <p class="muted">Нужен ещё один репозиторий? <a href="/setup/{{ sid }}/github">Добавить в GitHub</a></p>
       <details>
         <summary>Не получается?</summary>
         <ul>

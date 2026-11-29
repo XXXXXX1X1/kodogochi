@@ -53,9 +53,10 @@ def find_session(ctx, sid: str):
 
 
 def attach_chat(ctx, sid: str, chat_id: int, title: str | None, tg_user_id: int, name: str | None) -> None:
+    from .bot import DEFAULT_NAME  # bot импортирует этот модуль, поэтому импорт здесь
     with ctx.db.tx() as c:
-        if name:
-            c.execute("UPDATE chat SET name = ? WHERE chat_id = ?", (name, chat_id))
+        if name:  # только новому питомцу: живого в уже подключённой группе мастер не переименовывает
+            c.execute("UPDATE chat SET name = ? WHERE chat_id = ? AND name = ?", (name, chat_id, DEFAULT_NAME))
         c.execute("UPDATE setup_session SET chat_id = ?, chat_title = ?, tg_user_id = ?, hint = NULL WHERE sid = ?",
                   (chat_id, title, tg_user_id, sid))
 
@@ -147,7 +148,7 @@ async def github(request: Request, sid: str):
     s = find_session(ctx, sid)
     if s is None:
         return _not_found(request)
-    if ctx.main_app is None or snapshot(ctx, s)["step"] != 3:
+    if ctx.main_app is None or snapshot(ctx, s)["step"] < 3:
         return _back(sid)
     state = create_state(ctx, s["chat_id"], s["tg_user_id"])
     with ctx.db.tx() as c:
@@ -191,10 +192,9 @@ def example_cards(pet: str) -> list[Card]:
 
 async def send_cards(ctx, chat_id: int, cards: list[Card]) -> None:
     for card in cards:
-        text = f"{EXAMPLE_NOTE}\n\n{card.caption}"
-        if len(text) > CAPTION_LIMIT:
-            text = card.caption
-        await ctx.avatars.send(ctx.bot, chat_id, card.avatar, text)  # без кнопок: они ведут к настоящим инцидентам
+        room = CAPTION_LIMIT - len(EXAMPLE_NOTE) - 2
+        caption = card.caption if len(card.caption) <= room else card.caption[:room - 1].rsplit("\n", 1)[0]
+        await ctx.avatars.send(ctx.bot, chat_id, card.avatar, f"{EXAMPLE_NOTE}\n\n{caption}")  # без кнопок: они ведут к настоящим инцидентам
 
 
 async def press(request: Request, sid: str, kind: str):
