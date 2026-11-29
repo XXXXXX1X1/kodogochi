@@ -41,6 +41,37 @@ def test_secrets_are_redacted():
     assert "hunter2" not in X.prepare_log(pytest_log(secret="hunter2"))
 
 
+@pytest.mark.parametrize("leak,secret", [
+    ('{"password": "hunter2"}', "hunter2"),
+    ("{'api_key': 'x1y2z3secret'}", "x1y2z3secret"),
+    ("postgres://app:p4ssw0rd@db.internal:5432/main", "p4ssw0rd"),
+    ("SLACK=xoxb-1234567890-abcdefghij", "xoxb-1234567890"),
+    ("stripe sk_live_" + "A1b2C3d4E5f6G7h8", "sk_live_A1b2"),
+    ("key AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q", "AIzaSyA1b2"),
+    ("npm_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", "npm_a1B2"),
+    ("Authorization: token ghp_" + "z" * 30, "ghp_zzz"),
+    ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNz"),
+    ("curl -H 'Authorization: Bearer abcdefghijklmnop123'", "abcdefghijklmnop123"),
+])
+def test_more_secret_formats_are_redacted(leak, secret):
+    out = X.redact(f"before {leak} after")
+    assert secret not in out and "[скрыто]" in out and out.startswith("before")
+
+
+def test_private_key_body_is_masked_even_when_begin_line_is_trimmed():
+    body = "\n".join("A" * 64 for _ in range(300))
+    raw = ("##[group]Run deploy\n-----BEGIN OPENSSH PRIVATE KEY-----\n" + body
+           + "\n-----END OPENSSH PRIVATE KEY-----\n##[error]boom\n")
+    prepared = X.prepare_log(raw)
+    assert "AAAAAAAAAAAAAAAAAAAAAAAA" not in prepared
+    truncated = X.redact("tail of log\n" + body + "\n-----END OPENSSH PRIVATE KEY-----")
+    assert "AAAAAAAAAAAAAAAAAAAAAAAA" not in truncated
+
+
+def test_unterminated_private_key_is_masked_to_the_end():
+    assert "MIIEvQ" not in X.redact("x\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg")
+
+
 @pytest.mark.parametrize("log,line,location", [
     (pytest_log(), "assert 100 == 90", "tests/test_pricing.py:18"),
     ("##[group]Run ruff\npricing.py:3:8: F401 [*] `decimal` imported but unused\n##[error]Process completed with exit code 1.",

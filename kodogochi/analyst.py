@@ -31,6 +31,12 @@ STOP_WORDS = ("виноват", "дурак", "идиот", "тупой", "ту�
 URL = re.compile(r"https?://|www\.|t\.me", re.I)
 TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 CYRILLIC = re.compile(r"[а-яё]", re.I)
+UNTRUSTED_TAG = re.compile(r"(?i)<(/?)untrusted[_-]data")
+# Команду для проверки показываем как «Проверить: ...», а ученики её вставят в терминал: только известные раннеры.
+VERIFY = re.compile(r"^(?:pytest|python3? -m pytest|npm (?:run )?test|npx (?:eslint|jest|tsc)|yarn test|go test"
+                    r"|cargo test|mvn test|gradle test|ruff|flake8|mypy|make test)(?: [\w./:=\-\[\]]+)*$")
+COMMAND = re.compile(r"(?i)\b(?:curl|wget|sudo)\b|\brm\s+-|\bpip3? install\b|\bnpm i(?:nstall)?\b"
+                     r"|\|\s*(?:ba)?sh\b")
 WHERE = re.compile(r"^[\w./\\\-\[\]]{1,90}(?::\d{1,6})?$")
 
 
@@ -100,9 +106,18 @@ def _single_line(text: str, limit: int) -> str:
     return "" if URL.search(text) or len(text) > limit else text
 
 
+def _verify(text: str) -> str:
+    if "\n" in text or "\r" in text:
+        return ""
+    text = norm(text)
+    return text if VERIFY.match(text) and len(text) <= 120 else ""
+
+
 def validate(a: Analysis, ictx: IncidentContext) -> Analysis:
     """Проверки кодом. Выдуманные SHA и цитаты не проходят, уверенность за ними понижается."""
     fields = {f: prose(getattr(a, f), f, limit, required=f != "culprit_reason") for f, limit in LIMITS.items()}
+    if COMMAND.search(fields["fix"]):
+        raise Rejected("fix: похоже на команду для терминала")
     confidence = a.confidence
 
     culprit = None
@@ -124,13 +139,13 @@ def validate(a: Analysis, ictx: IncidentContext) -> Analysis:
     where = a.where.strip() if a.where else None
     where = where if where and WHERE.match(where) else None
     return Analysis(category=a.category, where=where, culprit_sha=culprit, evidence=evidence,
-                    verify=_single_line(a.verify, 120), confidence=confidence,
+                    verify=_verify(a.verify), confidence=confidence,
                     flaky_suspected=a.flaky_suspected or a.category == "flaky", **fields)
 
 
 def neutralize(text: str) -> str:
     """Данные не должны закрывать тег и притворяться инструкцией."""
-    return text.replace("<untrusted_data", "<untrusted-data").replace("</untrusted_data", "</untrusted-data")
+    return UNTRUSTED_TAG.sub(r"<\1untrusted-data", text)
 
 
 def build_prompt(ictx: IncidentContext, repo: str, workflow: str, branch: str, head_sha: str, attempts: int) -> str:

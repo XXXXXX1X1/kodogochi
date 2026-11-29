@@ -33,16 +33,27 @@ NOISE_FILES = re.compile(r"(\.lock|-lock\.json|\.min\.js|\.map|\.svg|\.snap)$")
 PROCESS_EXIT = re.compile(r"^Process completed with exit code \d+\.?$")
 
 SECRETS = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[скрыто]"),
+    # Ключ без закрывающей строки (лог обрезан) маскируем до конца текста.
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "[скрыто]"),
+    (re.compile(r"(?m)(?:^[A-Za-z0-9+/=]{20,}\n)+(?=-----END [A-Z ]*PRIVATE KEY-----)"), "[скрыто]\n"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "[скрыто]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[скрыто]"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{10,}"), "[скрыто]"),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"), "[скрыто]"),
+    (re.compile(r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"), "[скрыто]"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"), "[скрыто]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"), "[скрыто]"),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{36}"), "[скрыто]"),
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "[скрыто]"),
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}"), "[скрыто]"),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=\-]{12,}", re.I), "Bearer [скрыто]"),
-    (re.compile(r"(?i)\b([A-Za-z0-9_.\-]*(?:password|passwd|secret|token|api[_-]?key)[A-Za-z0-9_.\-]*)"
-                r"(\s*[=:]\s*)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)"), r"\1\2[скрыто]"),
+    # «token значение» и «Basic значение» в заголовках; нужна цифра, чтобы не трогать обычные слова
+    (re.compile(r"(?i)\b(token|Basic)\s+(?=[\w.~+/=\-]*\d)[\w.~+/=\-]{12,}"), r"\1 [скрыто]"),
+    (re.compile(r"(?<=//)[^/\s:@]+:[^@\s/]+@"), "[скрыто]@"),
+    # Ключ может стоять в кавычках (JSON, словарь), значение тоже.
+    (re.compile(r"(?i)([\"']?[\w.\-]{0,40}(?:password|passwd|secret|token|api[_-]?key|authorization)[\w.\-]{0,40}"
+                r"[\"']?\s*[=:]\s*)(?!Bearer\s)(\"[^\"\n]*\"|'[^'\n]*'|(?:(?:Basic|token)\s+)?[^\s\"',}]+)"),
+     r"\1[скрыто]"),
 ]
 
 ERROR_LINE_RULES = [
@@ -94,7 +105,8 @@ def trim_block(block: list[str]) -> str:
 
 
 def prepare_log(raw: str) -> str:
-    return redact(trim_block(failed_block(clean_lines(raw))))
+    """Секреты маскируем до обрезки: иначе строка BEGIN PRIVATE KEY может отпасть, а тело ключа остаться."""
+    return trim_block(redact("\n".join(failed_block(clean_lines(raw)))).split("\n"))
 
 
 def first_error(log: str) -> str:

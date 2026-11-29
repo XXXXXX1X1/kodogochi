@@ -105,14 +105,14 @@ class Tools:
             return json.dumps({"error": f"нет инструмента {name}"}), True
         try:
             result = await handler(**args)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, AttributeError, KeyError) as exc:  # схема инструментов не строгая
             return json.dumps({"error": f"неверные аргументы: {exc}"}, ensure_ascii=False), True
         except (GitHubError, httpx.HTTPError) as exc:
             log.warning("qa tool %s: github failed (%s)", name, type(exc).__name__)
             return json.dumps({"error": "GitHub не ответил"}, ensure_ascii=False), True
         text = json.dumps(result, ensure_ascii=False)
         error = isinstance(result, dict) and "error" in result
-        return neutralize(text[:RESULT_LIMIT]), error
+        return f"<untrusted_data>\n{neutralize(text[:RESULT_LIMIT])}\n</untrusted_data>", error
 
     async def _get_incidents(self, limit: int = 5) -> list[dict]:
         rows = self.ctx.db.all(
@@ -143,6 +143,7 @@ class Tools:
         if not row["log_tail"]:
             return {"error": "лог недоступен: GitHub его не отдал или он уже удалён"}
         lines = row["log_tail"].splitlines()
+        grep = grep if isinstance(grep, str) else ""
         if grep:
             lines = [ln for ln in lines if grep.lower() in ln.lower()]
         keep = lines[-max(1, min(int(tail_lines), 80)):]
