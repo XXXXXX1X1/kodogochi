@@ -100,7 +100,10 @@ async def setup(ctx, chat_id: int) -> str:
         c.execute("UPDATE chat SET demo = 1, llm_mode = 'full' WHERE chat_id = ?", (chat_id,))
         c.execute("DELETE FROM meta WHERE key = ?", (CODE_KEY,))
     ctx.sim.start(chat_id, info["id"], demo_installation)
-    return await pin_description(ctx, chat_id, repo)
+    answer = await pin_description(ctx, chat_id, repo)
+    if await ctx.sim.kickoff(chat_id):
+        answer += " Первую поломку уже закоммитил, разбор придёт через минуту."
+    return answer
 
 
 async def pin_description(ctx, chat_id: int, repo: str) -> str:

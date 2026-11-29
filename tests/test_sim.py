@@ -632,3 +632,10 @@ def test_forgotten_column_is_added_to_an_old_database(tmp_path):
     raw.commit(), raw.close()
     db = Database(path)
     assert "forgotten" in {r["name"] for r in db.conn.execute("PRAGMA table_info(sim_state)")}
+
+
+def test_demo_command_breaks_the_build_right_away(ctx, gh, fresh):
+    seed(gh)
+    reply = do_demo(ctx)
+    assert "Первую поломку уже закоммитил" in reply
+    assert ctx.sim.row(NEW)["phase"] == "broken" and gh.writes

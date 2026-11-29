@@ -31,7 +31,7 @@ FIX_AFTER = timedelta(minutes=10)      # с этого момента чиним
 FORCE_FIX_AFTER = timedelta(minutes=30)
 FORGOTTEN_P = 1 / 6                    # поломку «забыли»: демо-питомец успевает умереть
 FORGOTTEN_FIX_AFTER = timedelta(minutes=55)  # смерть демо-питомца наступает через 50 минут красной сборки
-BREAK_P, FIX_P, CHORE_P = 0.6, 0.5, 0.5
+BREAK_P, FIX_P, CHORE_P = 0.8, 0.5, 0.5
 MAX_BREAKS_PER_DAY = 20
 MAX_ACTIONS_PER_DAY = 60
 PR_EVERY_TICKS = 6
@@ -327,6 +327,14 @@ class Sim:
                         self.update(chat_id, forgotten=1)
             await self._sweep_branches(chat_id, now)
             return done
+
+    async def kickoff(self, chat_id: int) -> bool:
+        """Первая поломка сразу после /demo: в только что открытом демо-чате не должно быть тишины."""
+        async with self.lock:
+            row = self.row(chat_id)
+            if row is None or row["phase"] != "green":
+                return False
+            return await self._run(row, "break", self.ctx.clock.now()) is not None
 
     async def manual(self, chat_id: int, name: str) -> str:
         """Кнопка или команда /break, /fix. Ответ показывается человеку; Refused: «сейчас нельзя»."""
