@@ -99,7 +99,7 @@ async def healthz(request: Request):
     ctx = request.app.state.ctx
     return JSONResponse({"status": "ok", "last_webhook_at": ctx.db.meta("last_webhook_at"),
                          "last_sim_tick_at": ctx.db.meta("last_sim_tick_at"),
-                         "llm_ok": ctx.analyst.blocked(True) is None,
+                         "llm_ok": ctx.analyst.blocked(True) is None, "llm_backend": ctx.analyst.backend,
                          "apps": {role: role in ctx.apps for role in ROLES}})
 
 

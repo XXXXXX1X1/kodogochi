@@ -134,7 +134,7 @@ def test_badge_svg_and_404s(client, ctx):
 def test_landing_and_healthz(client, ctx):
     health = client.get("/healthz").json()
     assert health == {"status": "ok", "last_webhook_at": None, "last_sim_tick_at": None,
-                      "llm_ok": False,
+                      "llm_ok": False, "llm_backend": "none",
                       "apps": {"main": True, "demo": False}}
     post_event(client, "ping", {"zen": "hi"})
     assert client.get("/healthz").json()["last_webhook_at"] is not None

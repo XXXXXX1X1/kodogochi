@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from . import bot as bot_handlers
 from . import demo, digest, engine
 from .analyst import Analyst
+from .llm_cli import Cli
 from .avatars import Avatars
 from .budget import Budget
 from .admin import router as admin_router
@@ -192,9 +193,11 @@ def build_ctx(settings: Settings, bot: Bot | None = None, api: GitHub | None = N
     db = Database(settings.db_path)
     clock = clock or Clock()
     budget = Budget(db, clock, settings.llm_daily_usd)
+    cli = Cli(settings.claude_bin, settings.claude_token_file, settings.data_dir / "claude-config") \
+        if settings.claude_token_file else None
     ctx = Ctx(settings=settings, rules=settings.rules(), demo_rules=settings.demo_rules(), db=db, clock=clock,
               api=api or GitHub(), budget=budget,
-              analyst=Analyst(settings.config_dir, settings.anthropic_key, settings.llm_model, budget),
+              analyst=Analyst(settings.config_dir, settings.anthropic_key, settings.llm_model, budget, cli=cli),
               avatars=Avatars(db, settings.static_dir / "pet"), bot=bot)
     ctx.incidents = IncidentService(ctx)
     ctx.sim = Sim(ctx, load_scenarios(settings.config_dir))
@@ -241,7 +244,7 @@ def create_app(settings: Settings | None = None, ctx: Ctx | None = None, backgro
                 dp.include_router(bot_handlers.router)
                 tasks.append(asyncio.create_task(dp.start_polling(ctx.bot, handle_signals=False)))
             log.info("started: tick=%ss apps=%s llm=%s", settings.tick_seconds, sorted(ctx.apps),
-                     "on" if settings.anthropic_key else "templates")
+                     ctx.analyst.backend)
         yield
         for task in tasks:
             task.cancel()

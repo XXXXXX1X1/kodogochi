@@ -36,6 +36,8 @@ class Settings:
     default_tz: str
     admin_key: str | None
     anthropic_key: str | None
+    claude_bin: str
+    claude_token_file: Path | None
     llm_model: str
     llm_daily_usd: float
     tick_seconds: float
@@ -80,6 +82,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         default_tz=env.get("DEFAULT_TZ", "Asia/Novosibirsk"),
         admin_key=env.get("ADMIN_KEY") or None,
         anthropic_key=_read_secret_file(env.get("ANTHROPIC_KEY_FILE", "")),
+        claude_bin=env.get("CLAUDE_BIN", "/usr/local/bin/claude"),
+        claude_token_file=Path(env["CLAUDE_OAUTH_TOKEN_FILE"]) if env.get("CLAUDE_OAUTH_TOKEN_FILE") else None,
         llm_model=env.get("LLM_MODEL", "claude-opus-5-5"),
         llm_daily_usd=float(env.get("LLM_DAILY_USD", "5")),
         tick_seconds=float(env.get("TICK_SECONDS", "300")),

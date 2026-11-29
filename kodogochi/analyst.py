@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import timezone
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -19,10 +20,16 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .budget import Budget
 from .context import IncidentContext
+from .llm_cli import Cli, CliError
 
 log = logging.getLogger("kodogochi.analyst")
 
 TIMEOUT = 45.0
+CLI_ANALYSIS_TIMEOUT, CLI_TIMEOUT = 90.0, 60.0
+CLI_MONTH_KEY = "llm_cli_month"
+# Деньги на API кончились: дальше до конца месяца работаем по подписке.
+CREDIT_ERROR = re.compile(r"credit balance is too low|reached your specified (?:workspace )?api usage limit", re.I)
+UNAVAILABLE = (anthropic.APIError, asyncio.TimeoutError, CliError)
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_TOKENS = 4000
 SUMMARY_MAX_TOKENS = 1500  # Opus 5.5 всегда думает, мышление тоже идёт в max_tokens
@@ -74,6 +81,11 @@ class Rejected(Exception):
 class Outcome:
     analysis: Analysis | None
     note: str | None = None  # почему без ИИ: private, budget, unavailable, rejected, nodata
+
+
+def is_credit_error(exc: Exception) -> bool:
+    return isinstance(exc, (anthropic.BadRequestError, anthropic.PermissionDeniedError)) \
+        and CREDIT_ERROR.search(str(exc)) is not None
 
 
 def norm(text: str) -> str:
@@ -167,7 +179,8 @@ def build_prompt(ictx: IncidentContext, repo: str, workflow: str, branch: str, h
 
 
 class Analyst:
-    def __init__(self, config_dir: Path, api_key: str | None, model: str, budget: Budget, client=None):
+    def __init__(self, config_dir: Path, api_key: str | None, model: str, budget: Budget, client=None,
+                 cli: Cli | None = None):
         self.system = (config_dir / "prompts" / "analyst.txt").read_text(encoding="utf-8")
         self.changed_system = (config_dir / "prompts" / "changed.txt").read_text(encoding="utf-8")
         self.qa_system = (config_dir / "prompts" / "qa.txt").read_text(encoding="utf-8")
@@ -175,12 +188,38 @@ class Analyst:
         self.model, self.budget = model, budget
         self.client = client or (anthropic.AsyncAnthropic(api_key=api_key, timeout=TIMEOUT, max_retries=1)
                                  if api_key else None)
+        self.cli = cli
         self._slots = asyncio.Semaphore(3)  # одновременных запросов к модели
+
+    def _month(self) -> str:
+        return self.budget.clock.now().astimezone(timezone.utc).strftime("%Y-%m")
+
+    def use_cli(self) -> bool:
+        """Без ключа API или после отказа по деньгам в этом месяце (UTC) работаем через подписку."""
+        return self.cli is not None and (self.client is None or self.budget.db.meta(CLI_MONTH_KEY) == self._month())
+
+    @property
+    def backend(self) -> str:
+        if self.use_cli():
+            return "subscription"
+        return "api" if self.client is not None else "none"
+
+    async def route(self, via_api, via_cli):
+        """Ключ API первым; отказ по деньгам переводит на CLI до конца месяца, тот же запрос идёт туда."""
+        if not self.use_cli():
+            try:
+                return await via_api()
+            except anthropic.APIError as exc:
+                if self.cli is None or not is_credit_error(exc):
+                    raise
+                log.warning("api credit exhausted, subscription CLI until next month")
+                self.budget.db.set_meta(CLI_MONTH_KEY, self._month())
+        return await via_cli()
 
     def blocked(self, allowed: bool, kind: str | None = None, chat_id: int | None = None) -> str | None:
         if not allowed:
             return "private"
-        if self.client is None:
+        if self.client is None and self.cli is None:
             return "unavailable"
         return "budget" if self.budget.exhausted(kind, chat_id) else None
 
@@ -198,8 +237,20 @@ class Analyst:
         self.budget.record(kind, response.usage, chat_id)
         return response
 
+    async def ask_cli(self, kind: str, system: str, content: str, schema: dict | None, chat_id: int | None) -> str:
+        """Один запрос через подписку. Для схемы возвращает JSON-текст, как API."""
+        result = await self.cli.run(system, content, self.model, schema,
+                                    CLI_ANALYSIS_TIMEOUT if kind == "analysis" else CLI_TIMEOUT)
+        self.budget.record_cli(kind, result.usage, result.cost_usd, chat_id)
+        return json.dumps(result.structured, ensure_ascii=False) if result.structured is not None else result.text
+
     async def _ask(self, kind: str, system: str, content: str, max_tokens: int, schema: dict | None,
                    chat_id: int | None) -> str:
+        return await self.route(lambda: self._ask_api(kind, system, content, max_tokens, schema, chat_id),
+                                lambda: self.ask_cli(kind, system, content, schema, chat_id))
+
+    async def _ask_api(self, kind: str, system: str, content: str, max_tokens: int, schema: dict | None,
+                       chat_id: int | None) -> str:
         response = await self.call(kind, system, [{"role": "user", "content": content}], max_tokens, schema,
                                    chat_id=chat_id)
         if response.stop_reason != "end_turn":
@@ -217,7 +268,7 @@ class Analyst:
             text = await self._ask("analysis", self.system, prompt, MAX_TOKENS,
                                    anthropic.transform_schema(Analysis), chat_id)
             return Outcome(validate(Analysis.model_validate_json(text), ictx))
-        except (anthropic.APIError, asyncio.TimeoutError) as exc:
+        except UNAVAILABLE as exc:
             log.warning("analyst unavailable: %s", type(exc).__name__)
             return Outcome(None, "unavailable")
         except (Rejected, ValidationError, json.JSONDecodeError) as exc:
@@ -234,7 +285,7 @@ class Analyst:
         try:
             text = await self._ask("changed", self.changed_system, content, SUMMARY_MAX_TOKENS, None, chat_id)
             return prose(text.strip().strip('"«»').rstrip("."), "phrase", PHRASE_LIMIT, required=True)
-        except (anthropic.APIError, asyncio.TimeoutError) as exc:
+        except UNAVAILABLE as exc:
             log.warning("fix summary unavailable: %s", type(exc).__name__)
         except Rejected as exc:
             log.warning("fix summary rejected: %s", exc)
@@ -253,7 +304,7 @@ class Analyst:
             if not set(re.findall(r"\d+", phrase)) <= known:
                 raise Rejected("digest: числа не из данных")
             return phrase
-        except (anthropic.APIError, asyncio.TimeoutError) as exc:
+        except UNAVAILABLE as exc:
             log.warning("digest phrase unavailable: %s", type(exc).__name__)
         except Rejected as exc:
             log.warning("digest phrase rejected: %s", exc)

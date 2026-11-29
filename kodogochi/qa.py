@@ -13,10 +13,9 @@ import re
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-import anthropic
 import httpx
 
-from .analyst import Rejected, neutralize, prose
+from .analyst import UNAVAILABLE, Rejected, neutralize, prose
 from .clock import iso, parse
 from .context import commit_from, fit_patches
 from .db import load_open_prs, load_pet
@@ -35,6 +34,10 @@ ANSWER_LIMIT = 900
 RESULT_LIMIT = 6000
 LOG_LINE_LIMIT = 300
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
+SHA_IN_TEXT = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
+CLI_LOG_LIMIT = 4000
+NO_TOOLS = ("\n\nИнструментов у тебя нет: нужные данные уже приложены к вопросу в тегах untrusted_data. "
+            "Нет нужного в них: так и скажи.")
 
 MESSAGES = {
     "private": "Для этого чата ИИ выключен: код приватных репозиториев не уходит в Claude. "
@@ -110,9 +113,13 @@ class Tools:
         except (GitHubError, httpx.HTTPError) as exc:
             log.warning("qa tool %s: github failed (%s)", name, type(exc).__name__)
             return json.dumps({"error": "GitHub не ответил"}, ensure_ascii=False), True
-        text = json.dumps(result, ensure_ascii=False)
         error = isinstance(result, dict) and "error" in result
-        return f"<untrusted_data>\n{neutralize(text[:RESULT_LIMIT])}\n</untrusted_data>", error
+        return self.wrap(result), error
+
+    @staticmethod
+    def wrap(result) -> str:
+        text = json.dumps(result, ensure_ascii=False)
+        return f"<untrusted_data>\n{neutralize(text[:RESULT_LIMIT])}\n</untrusted_data>"
 
     async def _get_incidents(self, limit: int = 5) -> list[dict]:
         rows = self.ctx.db.all(
@@ -196,7 +203,44 @@ def _prompt(ctx, chat, question: str, incident_id: int | None) -> str:
             f"Вопрос участника:\n<untrusted_data>\n{neutralize(question)}\n</untrusted_data>")
 
 
+async def _prefetch(ctx, chat, question: str, incident_id: int | None) -> str:
+    """То, что модель с инструментами запросила бы сама; для CLI, где инструментов нет."""
+    tools = Tools(ctx, chat)
+    parts = [("Последние инциденты", (await tools.run("get_incidents", {"limit": 5}))[0])]
+    if incident_id is None:
+        row = ctx.db.one("SELECT id FROM incident WHERE chat_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
+                         chat["chat_id"])
+        incident_id = row["id"] if row else None
+    if incident_id is not None:
+        log_result = await tools._get_failed_log(incident_id, tail_lines=80)
+        kept: list[str] = []
+        for line in reversed(log_result.get("lines", [])):
+            if sum(len(k) + 1 for k in kept) + len(line) > CLI_LOG_LIMIT:
+                break
+            kept.append(line)
+        if "lines" in log_result:
+            log_result["lines"] = kept[::-1]
+        parts.append((f"Хвост лога инцидента {incident_id}", tools.wrap(log_result)))
+    parts.append(("Открытые PR", (await tools.run("list_open_prs", {}))[0]))
+    parts.append(("Питомец", (await tools.run("get_pet", {}))[0]))
+    if found := SHA_IN_TEXT.search(question.lower()):
+        parts.append((f"Коммит {found.group()}", (await tools.run("get_commit_diff", {"sha": found.group()}))[0]))
+    return "\n\n".join(f"{title}:\n{body}" for title, body in parts)
+
+
+async def _one_shot(ctx, chat, question: str, incident_id: int | None) -> str:
+    analyst = ctx.analyst
+    content = _prompt(ctx, chat, question, incident_id) + "\n\n" + await _prefetch(ctx, chat, question, incident_id)
+    text = await analyst.ask_cli("qa", analyst.qa_system + NO_TOOLS, content, None, chat["chat_id"])
+    return prose(text, "answer", ANSWER_LIMIT, required=True)
+
+
 async def _converse(ctx, chat, question: str, incident_id: int | None) -> str:
+    return await ctx.analyst.route(lambda: _tool_loop(ctx, chat, question, incident_id),
+                                   lambda: _one_shot(ctx, chat, question, incident_id))
+
+
+async def _tool_loop(ctx, chat, question: str, incident_id: int | None) -> str:
     analyst, tools = ctx.analyst, Tools(ctx, chat)
     messages: list = [{"role": "user", "content": _prompt(ctx, chat, question, incident_id)}]
     for _ in range(MAX_TURNS):
@@ -231,7 +275,7 @@ async def answer(ctx, chat, user_id: int, question: str, incident_id: int | None
                   (chat["chat_id"], user_id, iso(ctx.clock.now())))
     try:
         text = await asyncio.wait_for(_converse(ctx, chat, question, incident_id), TOTAL_TIMEOUT)
-    except (anthropic.APIError, asyncio.TimeoutError) as exc:
+    except UNAVAILABLE as exc:
         log.warning("qa unavailable: %s", type(exc).__name__)
         return MESSAGES["unavailable"]
     except Rejected as exc:

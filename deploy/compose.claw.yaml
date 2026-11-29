@@ -11,16 +11,19 @@ services:
       - /opt/kodogochi/app.env
     environment:
       ANTHROPIC_KEY_FILE: /run/secrets/anthropic_key
+      CLAUDE_OAUTH_TOKEN_FILE: /run/secrets/claude_oauth_token
     group_add:
-      - "1000"   # группа файла с ключом Claude на сервере
+      - "1000"   # группа файлов с ключом и токеном Claude на сервере
     volumes:
       - kodogochi_data:/data
       - /etc/claw-llm/anthropic-api-key:/run/secrets/anthropic_key:ro
+      - /usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe:/usr/local/bin/claude:ro
+      - /etc/claw-llm/claude-oauth-token:/run/secrets/claude_oauth_token:ro
     networks:
       ingress:
         aliases:
           - kodogochi
-    mem_limit: 256m
+    mem_limit: 768m
     cpus: 0.5
     logging:
       options:

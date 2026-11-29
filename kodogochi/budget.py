@@ -47,12 +47,19 @@ class Budget:
         read = getattr(usage, "cache_read_input_tokens", None) or 0
         out = usage.output_tokens or 0
         usd = (fresh * PRICE_IN + write * PRICE_CACHE_WRITE + read * PRICE_CACHE_READ + out * PRICE_OUT) / 1e6
+        self._store(kind, fresh + write + read, out, usd, chat_id)
+
+    def record_cli(self, kind: str, usage: dict, usd: float, chat_id: int | None = None) -> None:
+        """Ответ Claude Code CLI: токены и стоимость он считает сам. Потолок защищает лимиты подписки."""
+        self._store(kind, usage["input"], usage["output"], usd, chat_id)
+
+    def _store(self, kind: str, in_tok: int, out_tok: int, usd: float, chat_id: int | None) -> None:
         with self.db.tx() as c:
             c.execute(
                 "INSERT INTO llm_usage (day, kind, in_tok, out_tok, usd) VALUES (?, ?, ?, ?, ?)"
                 " ON CONFLICT (day, kind) DO UPDATE SET in_tok = in_tok + excluded.in_tok,"
                 " out_tok = out_tok + excluded.out_tok, usd = usd + excluded.usd",
-                (self._day(), kind, fresh + write + read, out, usd))
+                (self._day(), kind, in_tok, out_tok, usd))
             if chat_id is not None:
                 c.execute("INSERT INTO llm_chat_usage (day, chat_id, usd) VALUES (?, ?, ?)"
                           " ON CONFLICT (day, chat_id) DO UPDATE SET usd = usd + excluded.usd",

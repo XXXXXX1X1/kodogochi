@@ -31,7 +31,7 @@ SWEEP_SECONDS = 15.0
 RETRY_AFTER = timedelta(seconds=60)
 MAX_ANALYSES = 3         # разборов на один инцидент: дальше повторные падения только считаются
 COLLECT_TIMEOUT = 30.0
-ANALYSIS_DEADLINE = 45.0  # сбор контекста, очередь к модели и ответ вместе: спека обещает шаблон через 45 секунд
+ANALYSIS_DEADLINE = 125.0  # сбор контекста (до 30 с) и ответ модели вместе; на CLI разбор ждёт до 90 с, на API 45 с
 ENRICH_DEADLINE = timedelta(hours=1)  # дольше не пытаемся узнать автора починки: коммит могли удалить
 NOT_FOUND = ("message to edit not found", "message can't be edited", "MESSAGE_ID_INVALID")
 
