@@ -38,7 +38,7 @@ GALLERY = [
     ("proud", "Гордится", "Починили сборку, проверили или приняли PR"),
     ("panic", "Паникует", "Правка в основную ветку в пятницу вечером"),
     ("sleeping", "Спит", "Неделю никто ничего не менял"),
-    ("dead", "Умер", "Пять суток красной сборки"),
+    ("dead", "Умер", "Красная сборка так и не нашла починку"),
     ("revived", "Воскрес", "Зелёная сборка вернула питомца к жизни"),
 ]
 MAX_CARDS = 30
@@ -103,11 +103,40 @@ async def healthz(request: Request):
                          "apps": {role: role in ctx.apps for role in ROLES}})
 
 
+def live_demo(ctx) -> dict | None:
+    """Питомец демо-группы для карточки на главной: состояние, открытый инцидент или последняя починка."""
+    team = ctx.db.one("SELECT * FROM chat WHERE demo = 1 AND status = 'active' ORDER BY chat_id LIMIT 1")
+    if team is None:
+        return None
+    now, pet = ctx.clock.now(), load_pet(ctx.db.conn, team["chat_id"])
+    view = pet_view(pet)
+    members = {m["github_login_norm"]: m for m in ctx.db.all(
+        "SELECT github_login_norm, alias, public_opt_in FROM member WHERE chat_id = ?", team["chat_id"])}
+    columns = "SELECT i.*, r.owner, r.name, r.private FROM incident i JOIN repo r ON r.github_repo_id = i.repo_id"
+    open_row = ctx.db.one(f"{columns} WHERE i.chat_id = ? AND i.status = 'open' AND i.flaky = 0"
+                          " ORDER BY i.opened_at LIMIT 1", team["chat_id"])
+    status = "всё зелёное" if view == "ok" else VIEW_TITLE[view]
+    if open_row is not None:
+        card = incident_card(open_row, team["tz"], now, members)
+        what = "в приватном репозитории упала сборка" if card["private"] else card["headline"]
+        where = f" в {card['location']}" if card.get("location") and card["location"] not in what else ""
+        status = f"{'умер' if pet.dead else 'болеет'}: {what}{where}, {card['downtime']}"
+    elif (done := ctx.db.one(f"{columns} WHERE i.chat_id = ? AND i.status = 'resolved' ORDER BY i.resolved_at DESC"
+                             " LIMIT 1", team["chat_id"])) is not None:
+        card = incident_card(done, team["tz"], now, members)
+        ago = duration(int((now - parse(done["resolved_at"])).total_seconds() // 60))
+        who = (card.get("fixed") or {}).get("author")
+        status += f", {'починил ' + who if who else 'починили'} {ago} назад"
+    return {"name": team["name"], "slug": team["public_slug"], "view": view, "title": VIEW_TITLE[view], "pet": pet,
+            "avatar": avatar_for_view(view, pet.health), "status": status}
+
+
 @router.get("/", response_class=HTMLResponse)
 async def landing(request: Request):
     ctx = request.app.state.ctx
     return templates.TemplateResponse(request, "landing.html", {
-        "bot_username": ctx.bot_username, "gallery": GALLERY, "demo_url": ctx.settings.demo_group_url})
+        "bot_username": ctx.bot_username, "gallery": GALLERY, "demo_url": ctx.settings.demo_group_url,
+        "live": live_demo(ctx)})
 
 
 @router.get("/p/{slug}", response_class=HTMLResponse)

@@ -16,7 +16,8 @@ PRIORITY_KINDS = {"died"}
 
 @dataclass(frozen=True)
 class Rules:
-    health_loss_per_day: int = 20
+    health_loss_per_day: int = 20  # здоровье, которое съедает один шаг красной сборки (red_step_minutes)
+    red_step_minutes: int = 1440
     mood_step: int = 10
     mood_recovery_per_day: int = 10
     review_wait_hours: int = 48
@@ -26,6 +27,10 @@ class Rules:
     quiet_end: str = "09:00"
     friday_after: str = "18:00"
     quiet: bool = True
+
+    @property
+    def red_step(self) -> timedelta:
+        return timedelta(minutes=self.red_step_minutes)
 
     @property
     def review_wait(self) -> timedelta:
@@ -160,12 +165,12 @@ def sync_ci(pet: Pet, flows: list[Flow], key: str, actor: str | None) -> list[Ef
 def tick_health(pet: Pet, now: datetime, rules: Rules) -> list[Effect]:
     if pet.ci_state != "red" or pet.red_since is None:
         return []
-    days = full_days(pet.red_since, now)
-    pet.health = clamp(100 - rules.health_loss_per_day * days)
+    steps = max(0, int((now - pet.red_since) // rules.red_step))
+    pet.health = clamp(100 - rules.health_loss_per_day * steps)
     if pet.health == 0 and not pet.dead:
         pet.dead = True
-        return [Effect("died", f"died:{pet.red_since.isoformat()}",
-                       person=pet.red_actor, facts={"red_days": days})]
+        return [Effect("died", f"died:{pet.red_since.isoformat()}", person=pet.red_actor,
+                       facts={"red_minutes": int((now - pet.red_since).total_seconds() // 60)})]
     return []
 
 

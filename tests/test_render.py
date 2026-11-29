@@ -180,3 +180,7 @@ def test_retry_after_waits_then_repeats_and_forbidden_blocks_chat(ctx):
 
     assert asyncio.run(svc._tg(CHAT, forbidden)) == ("skip", None)
     assert ctx.db.one("SELECT delivery_blocked FROM chat")["delivery_blocked"] == 1
+
+
+def test_short_outages_are_shown_in_minutes():
+    assert (R.duration(40), R.duration(130), R.duration(3 * 1440)) == ("40 мин", "2 ч 10 мин", "3 д")

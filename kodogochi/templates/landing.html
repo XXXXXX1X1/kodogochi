@@ -12,12 +12,24 @@
   .gallery img { width:100%; max-width:150px; height:auto; aspect-ratio:1; }
   .gallery b { display:block; font-size:15px; }
   .gallery span { display:block; font-size:13px; color:var(--muted); line-height:1.3; }
+  .live { display:grid; grid-template-columns: 120px 1fr; gap:16px; align-items:center; }
+  .live img { width:120px; height:120px; }
+  .live h2 { margin:0 0 6px; font-size:20px; }
+  .live .status { margin:0 0 10px; font-size:16px; }
+  .live .meter { margin:6px 0; }
+  .live .meter .row { display:flex; justify-content:space-between; font-weight:700; font-size:14px; }
+  .live .bar { height:12px; border:2px solid var(--ink); border-radius:999px; background:#f3efe6; overflow:hidden; margin-top:3px; }
+  .live .bar > i { display:block; height:100%; border-radius:999px; }
+  .live .actions { margin-top:12px; align-items:center; }
   ol li, ul.feat li { margin:6px 0; }
   @media (max-width: 560px) {
     .hero { grid-template-columns: 1fr; text-align:center; }
     .hero img { margin:0 auto; order:-1; }
     .actions { justify-content:center; }
     .hero h1 { font-size:30px; }
+    .live { grid-template-columns: 1fr; text-align:center; }
+    .live img { margin:0 auto; }
+    .live .actions { justify-content:center; }
   }
 </style>
 {% endblock %}
@@ -35,6 +47,39 @@
   </div>
   <img src="/static/pet/web/happy.webp" width="384" height="384" alt="Кодогочи доволен: всё зелёное">
 </section>
+
+{% if live %}
+<section class="card live" id="live">
+  <img src="/static/pet/web/{{ live.avatar }}.webp" width="384" height="384" alt="{{ live.name }}: {{ live.title }}">
+  <div>
+    <h2>Сейчас в демо-группе: {{ live.name }}</h2>
+    <p class="status">{{ live.status }}</p>
+    <div class="meter"><div class="row"><span>Здоровье</span><span>{{ live.pet.health }}/100</span></div>
+      <div class="bar"><i style="width:{{ live.pet.health }}%;background:{% if live.pet.health >= 70 %}#57c76b{% elif live.pet.health >= 40 %}#e2b33d{% else %}#e5534b{% endif %}"></i></div></div>
+    <div class="meter"><div class="row"><span>Настроение</span><span>{{ live.pet.mood }}/100</span></div>
+      <div class="bar"><i style="width:{{ live.pet.mood }}%;background:#8f7ff0"></i></div></div>
+    <div class="actions">
+      {% if demo_url %}<a class="btn" href="{{ demo_url }}">Вступить в демо-группу</a>{% endif %}
+      <a href="/p/{{ live.slug }}">Страница питомца</a>
+    </div>
+  </div>
+</section>
+<script>
+(function () {
+  setInterval(function () {
+    if (document.hidden) { return; }
+    fetch("/", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.text() : null; })
+      .then(function (text) {
+        var fresh = text && new DOMParser().parseFromString(text, "text/html").getElementById("live");
+        var box = document.getElementById("live");
+        if (fresh && box) { box.innerHTML = fresh.innerHTML; }
+      })
+      .catch(function () {});
+  }, 30000);
+})();
+</script>
+{% endif %}
 
 <section class="card">
   <h2>Что он делает</h2>

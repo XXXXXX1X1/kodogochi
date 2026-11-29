@@ -54,7 +54,7 @@ def line(kind: str, f: dict, pet: str, who: Who, memorial_url: str) -> str:
         return (f"😴 <b>{name} засыпает</b>: уже {f['days']} д. нет новых правок в {where}. "
                 "Разбудите его коммитом!")
     if kind == "died":
-        return (f"🪦 <b>Здесь покоится {name}.</b> Сборка была красной {f['red_days']} д., и он не выдержал. "
+        return (f"🪦 <b>Здесь покоится {name}.</b> Сборка была красной {duration(f['red_minutes'])}, и он не выдержал. "
                 f'Почините CI, и питомец вернётся. <a href="{E(memorial_url, quote=True)}">Страница памяти</a>')
     raise ValueError(f"нет текста для события {kind}")
 

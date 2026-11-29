@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -130,6 +131,36 @@ def test_each_workflow_has_own_incident_and_pet_counts_earliest_red(client, ctx,
     with ctx.db.tx() as c:
         engine.tick_team(c, CHAT, ctx.clock.now(), ctx.rules)
     assert load_pet(ctx.db.conn, CHAT).health == 60  # двое суток от самого раннего красного
+
+
+def test_health_step_edits_open_message_once_per_step_and_death_has_own_message(client, ctx, gh, claude):
+    demo_rules = replace(ctx.rules, red_step_minutes=10)
+    fail(client, gh, 2, base=None)
+    settle(ctx)
+
+    def tick_and_settle():
+        with ctx.db.tx() as c:
+            engine.tick_team(c, CHAT, ctx.clock.now(), demo_rules)
+        settle(ctx)
+        return len(ctx.bot.history)
+
+    before = len(ctx.bot.history)
+    assert tick_and_settle() == before  # ступени ещё нет
+    ctx.clock.advance(minutes=10)
+    assert tick_and_settle() == before + 1
+    _, msg = only_message(ctx)
+    assert "здоровье 80/100" in msg["caption"] and msg["avatar"] == "sick"
+    ctx.clock.advance(minutes=5)
+    assert tick_and_settle() == before + 1  # та же ступень: без новой правки
+    ctx.clock.advance(minutes=15)
+    assert tick_and_settle() == before + 2
+    _, msg = only_message(ctx)
+    assert "здоровье 40/100" in msg["caption"] and msg["avatar"] == "very_sick"
+    ctx.clock.advance(minutes=20)
+    tick_and_settle()
+    _, msg = only_message(ctx)
+    assert msg["avatar"] == "dead" and "не с нами" in msg["caption"]
+    assert len(ctx.bot.posted) == 1  # ступени только правят сообщение
 
 
 # ---------- починка ----------

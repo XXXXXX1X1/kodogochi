@@ -300,6 +300,7 @@ CREATE TABLE IF NOT EXISTS sim_state (
     scenario_id TEXT,
     scenario_cursor INTEGER NOT NULL DEFAULT 0,
     broken_at TEXT,
+    forgotten INTEGER NOT NULL DEFAULT 0,
     last_break_at TEXT,
     last_cmd_at TEXT,
     hold_until TEXT,
@@ -335,8 +336,14 @@ class Database:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
+        self._add_column("sim_state", "forgotten", "INTEGER NOT NULL DEFAULT 0")
         self.conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
                           (str(SCHEMA_VERSION),))
+
+    def _add_column(self, table: str, column: str, ddl: str) -> None:
+        """CREATE IF NOT EXISTS не дополняет таблицы боевой базы, созданные до появления колонки."""
+        if column not in {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:

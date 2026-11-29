@@ -94,7 +94,7 @@ def test_death_message_links_memorial_and_uses_dead_avatar(client, ctx):
     tick(ctx)
     deliver(ctx)
     text = ctx.sender.sent[-1][1]
-    assert ctx.sender.avatars[-1] == "dead" and "Здесь покоится Бублик" in text and "5 д." in text
+    assert ctx.sender.avatars[-1] == "dead" and "Здесь покоится Бублик" in text and "5 д," in text
     assert 'href="https://pet.test/p/slug1001"' in text
 
 

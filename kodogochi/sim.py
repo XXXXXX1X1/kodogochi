@@ -29,6 +29,8 @@ log = logging.getLogger("kodogochi.sim")
 BREAK_GAP = timedelta(minutes=30)      # между поломками
 FIX_AFTER = timedelta(minutes=10)      # с этого момента чиним с вероятностью FIX_P
 FORCE_FIX_AFTER = timedelta(minutes=30)
+FORGOTTEN_P = 1 / 6                    # поломку «забыли»: демо-питомец успевает умереть
+FORGOTTEN_FIX_AFTER = timedelta(minutes=55)  # смерть демо-питомца наступает через 50 минут красной сборки
 BREAK_P, FIX_P, CHORE_P = 0.6, 0.5, 0.5
 MAX_BREAKS_PER_DAY = 20
 MAX_ACTIONS_PER_DAY = 60
@@ -176,7 +178,7 @@ class Sim:
         repo = await self._repo(row)
         sha = await repo.commit_edits(scenario.edits, False, scenario.message_break, scenario.author_break)
         self.update(row["chat_id"], phase="broken", scenario_id=scenario.id, broken_at=iso(now),
-                    last_break_at=iso(now), scenario_cursor=row["scenario_cursor"] + 1, breaks=row["breaks"] + 1)
+                    forgotten=0, last_break_at=iso(now), scenario_cursor=row["scenario_cursor"] + 1, breaks=row["breaks"] + 1)
         return (f"Готово: коммит от {html.escape(scenario.author_break)}: «{html.escape(scenario.message_break)}» "
                 f"({sha[:7]}). Сборка покраснеет через пару минут, разбор придёт сюда.")
 
@@ -186,7 +188,7 @@ class Sim:
             raise SimError(f"сценарий {row['scenario_id']} пропал из библиотеки")
         repo = await self._repo(row)
         sha = await repo.commit_edits(scenario.edits, True, scenario.message_fix, scenario.author_fix)
-        self.update(row["chat_id"], phase="green", scenario_id=None, broken_at=None)
+        self.update(row["chat_id"], phase="green", scenario_id=None, broken_at=None, forgotten=0)
         return (f"Готово: коммит-починка от {html.escape(scenario.author_fix)}: «{html.escape(scenario.message_fix)}» "
                 f"({sha[:7]}). Через пару минут я обновлю сообщение о поломке.")
 
@@ -289,6 +291,8 @@ class Sim:
     def _choose(self, row: sqlite3.Row, now: datetime) -> str | None:
         if row["phase"] == "broken":
             age = now - parse(row["broken_at"])
+            if row["forgotten"]:
+                return "fix" if age >= FORGOTTEN_FIX_AFTER else None
             forced = age >= FORCE_FIX_AFTER
             return "fix" if forced or (age >= FIX_AFTER and self.rng.random() < FIX_P) else None
         review_wait = timedelta(hours=self.ctx.demo_rules.review_wait_hours)
@@ -319,6 +323,8 @@ class Sim:
                 if name and await self._run(row, name, now) is not None:
                     log.info("sim %s: %s", chat_id, name)
                     done = name
+                    if name == "break" and self.rng.random() < FORGOTTEN_P:  # кнопка «Сломать» людей не в счёт
+                        self.update(chat_id, forgotten=1)
             await self._sweep_branches(chat_id, now)
             return done
 

@@ -13,7 +13,7 @@ from .conftest import CHAT
 
 
 DEFAULTS = {"friday_push": {"branch": "main", "sha": "abc1234", "local_time": "19:05", "repo": "team/project"},
-            "fell_asleep": {"days": 7, "repos": ["team/project"]}, "died": {"red_days": 5}}
+            "fell_asleep": {"days": 7, "repos": ["team/project"]}, "died": {"red_minutes": 7200}}
 
 
 def add(ctx, kind, key, **facts):
@@ -77,7 +77,7 @@ def test_stale_fell_asleep_is_dropped(ctx):
 
 
 def test_death_and_revival_delivered_separately_in_order(ctx):
-    add(ctx, "died", "d1", red_days=5)
+    add(ctx, "died", "d1", red_minutes=7200)
     add(ctx, "friday_push", "f1")
     run(ctx)
     assert ctx.sender.avatars == ["dead", "panic"]
@@ -159,6 +159,7 @@ def test_demo_profile_rules():
     demo = settings.demo_rules()
     assert (demo.review_wait_hours, demo.daily_notifications, demo.quiet) == (1, 40, False)
     assert demo.health_loss_per_day == settings.rules().health_loss_per_day
+    assert (settings.rules().red_step_minutes, demo.red_step_minutes) == (1440, 10)
 
 
 def test_overdue_pr_notification_dropped_after_review(ctx):

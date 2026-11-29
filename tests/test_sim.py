@@ -591,3 +591,44 @@ def test_run_tick_drives_simulator_nudge_and_healthz(client, ctx, gh, sim):
     ctx.clock.advance(minutes=61)
     run(demo.run_tick(ctx))
     assert len(quiet_nudges(ctx)) == 1  # выключенный симулятор молчит
+
+
+def test_forgotten_break_waits_55_minutes_and_persists(ctx, gh, sim):
+    sim.rng = Rng(0.0, 0.1)  # поломка выпала, «забыли» выпало
+    assert tick(ctx) == "break" and state(ctx)["forgotten"] == 1
+    ctx.clock.advance(minutes=54)
+    sim.rng = Rng(0.0)  # даже удачный бросок чинить не заставляет
+    assert tick(ctx) is None and state(ctx)["phase"] == "broken"
+    ctx.clock.advance(minutes=1)
+    assert tick(ctx) == "fix" and state(ctx)["phase"] == "green" and state(ctx)["forgotten"] == 0
+
+
+def test_ordinary_break_is_not_forgotten(ctx, gh, sim):
+    sim.rng = Rng(0.0, 0.5)
+    assert tick(ctx) == "break" and state(ctx)["forgotten"] == 0
+    ctx.clock.advance(minutes=30)
+    assert tick(ctx) == "fix"
+
+
+def test_manual_break_is_never_forgotten(ctx, gh, sim):
+    sim.rng = Rng(0.0)
+    manual(ctx, "break")
+    assert state(ctx)["forgotten"] == 0
+
+
+def test_quiet_nudge_does_not_fire_over_a_forgotten_break(ctx, gh, sim):
+    sim.update(DEMO, phase="broken", forgotten=1)
+    ctx.clock.advance(minutes=61)
+    assert run(demo.nudge_if_quiet(ctx, DEMO)) is False and quiet_nudges(ctx) == []
+
+
+def test_forgotten_column_is_added_to_an_old_database(tmp_path):
+    import sqlite3
+    from kodogochi.db import Database
+    path = tmp_path / "old.db"
+    Database(path).close()
+    raw = sqlite3.connect(path)
+    raw.execute("ALTER TABLE sim_state DROP COLUMN forgotten")
+    raw.commit(), raw.close()
+    db = Database(path)
+    assert "forgotten" in {r["name"] for r in db.conn.execute("PRAGMA table_info(sim_state)")}

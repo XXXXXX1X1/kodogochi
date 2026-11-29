@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from kodogochi import engine
+from kodogochi.clock import iso
 from kodogochi.db import load_pet
 from kodogochi.db import migrate_chat
 from kodogochi.settings import load_settings
@@ -87,6 +88,63 @@ def test_landing_has_gallery_and_optional_demo_link(client, ctx):
     ctx.settings = replace(ctx.settings, demo_group_url="https://t.me/+demo")
     page = client.get("/").text
     assert 'href="https://t.me/+demo"' in page
+
+
+def demo_incident(ctx, chat_id, *, status, opened_min_ago, resolved_min_ago=None, fix_author=None):
+    now = ctx.clock.now()
+    analysis = json.dumps({"headline": "упал тест test_total", "where": "shop/cart.py:41"})
+    with ctx.db.tx() as c:
+        c.execute("INSERT INTO incident (chat_id, repo_id, workflow_id, workflow_name, branch, status, opened_at,"
+                  " resolved_at, run_id, run_number, run_attempt, head_sha, analysis, fix_author)"
+                  " VALUES (?, 4242, 1, 'CI', 'main', ?, ?, ?, 1, 1, 1, ?, ?, ?)",
+                  (chat_id, status, iso(now - timedelta(minutes=opened_min_ago)),
+                   iso(now - timedelta(minutes=resolved_min_ago)) if resolved_min_ago is not None else None,
+                   sha(1), analysis, fix_author))
+
+
+def live_card(page: str) -> str:
+    return page.split('id="live"', 1)[1].split("</section>", 1)[0]
+
+
+def test_landing_has_no_live_card_without_demo_chat(client, ctx):
+    assert 'id="live"' not in client.get("/").text
+
+
+def test_landing_live_card_for_sick_demo_pet(client, ctx):
+    make_chat(ctx, chat_id=-7007, installation_id=71, repo_id=4242, name="kodogochi-demo", demo=True)
+    ctx.settings = replace(ctx.settings, demo_group_url="https://t.me/+demo")
+    with ctx.db.tx() as c:
+        c.execute("UPDATE pet SET health = 60, mood = 90, ci_state = 'red', red_since = ? WHERE chat_id = -7007",
+                  (iso(ctx.clock.now() - timedelta(minutes=30)),))
+    demo_incident(ctx, -7007, status="open", opened_min_ago=30)
+    card = live_card(client.get("/").text)
+    assert "Сейчас в демо-группе: Бублик" in card and "/static/pet/web/sick.webp" in card
+    assert "болеет: упал тест test_total в shop/cart.py:41, 30 мин" in card
+    assert "60/100" in card and "90/100" in card and "width:60%" in card
+    assert 'href="https://t.me/+demo"' in card and "Вступить в демо-группу" in card
+    assert 'href="/p/slug7007"' in card and "Страница питомца" in card
+
+
+def test_landing_live_card_green_with_last_fix_and_without_join_button(client, ctx):
+    make_chat(ctx, chat_id=-7007, installation_id=71, repo_id=4242, name="kodogochi-demo", demo=True)
+    demo_incident(ctx, -7007, status="resolved", opened_min_ago=40, resolved_min_ago=12, fix_author="petya")
+    card = live_card(client.get("/").text)
+    assert "всё зелёное, починили 12 мин назад" in card and "/static/pet/web/happy.webp" in card
+    assert "Вступить" not in card and "100/100" in card
+
+
+def test_landing_live_card_ignores_inactive_and_regular_chats(client, ctx):
+    make_chat(ctx, chat_id=-7007, installation_id=71, repo_id=4242, name="kodogochi-demo", demo=True, status="disabled")
+    assert 'id="live"' not in client.get("/").text
+
+
+def test_landing_live_card_shows_dead_pet(client, ctx):
+    make_chat(ctx, chat_id=-7007, installation_id=71, repo_id=4242, name="kodogochi-demo", demo=True)
+    with ctx.db.tx() as c:
+        c.execute("UPDATE pet SET health = 0, dead = 1, ci_state = 'red' WHERE chat_id = -7007")
+    demo_incident(ctx, -7007, status="open", opened_min_ago=55)
+    card = live_card(client.get("/").text)
+    assert "умер: упал тест test_total" in card and "/static/pet/web/dead.webp" in card
 
 
 def test_static_pictures_are_served(client):

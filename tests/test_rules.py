@@ -54,6 +54,21 @@ def test_several_workflows_pet_is_sick_while_any_is_red():
     assert kinds(run(pet, flows, 2, "success", 2, at=T0 + timedelta(hours=7))) == ["ci_fixed"]
 
 
+def test_demo_step_of_10_minutes_drops_20_and_kills_at_50():
+    demo = R.Rules(red_step_minutes=10)
+    pet, flows = R.Pet(), {}
+    run(pet, flows, 1, "failure", 1)
+    seen = []
+    for minutes in (9, 10, 20, 30, 40):
+        R.tick_health(pet, T0 + timedelta(minutes=minutes), demo)
+        seen.append(pet.health)
+    assert seen == [100, 80, 60, 40, 20] and not pet.dead
+    died = R.tick_health(pet, T0 + timedelta(minutes=50), demo)
+    assert kinds(died) == ["died"] and pet.health == 0 and died[0].facts["red_minutes"] == 50
+    revived = run(pet, flows, 1, "success", 2, actor="carol", at=T0 + timedelta(minutes=55))
+    assert kinds(revived) == ["revived"] and pet.health == 100 and not pet.dead
+
+
 def test_health_drops_20_per_full_day_and_dies_on_day_five():
     pet, flows = R.Pet(), {}
     run(pet, flows, 1, "failure", 1)
@@ -65,7 +80,7 @@ def test_health_drops_20_per_full_day_and_dies_on_day_five():
     assert pet.health == 20 and not pet.dead
     died = R.tick_health(pet, T0 + timedelta(days=5), RULES)
     assert kinds(died) == ["died"] and pet.health == 0 and pet.dead
-    assert died[0].facts["red_days"] == 5
+    assert died[0].facts["red_minutes"] == 7200
     assert R.tick_health(pet, T0 + timedelta(days=6), RULES) == []  # один некролог
     revived = run(pet, flows, 1, "success", 2, actor="carol", at=T0 + timedelta(days=6))
     assert kinds(revived) == ["revived"] and pet.health == 100 and not pet.dead

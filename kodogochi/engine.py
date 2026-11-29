@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from . import incident_db
 from . import rules as R
 from .clock import iso, parse
+from .render import duration
 from .db import (load_chat_flows, load_flow, load_open_prs, load_pet, load_pr, save_flow, save_pet,
                  save_pr)
 
@@ -25,7 +26,7 @@ def label(kind: str, facts: dict, private: bool) -> str:
     return {
         "ci_failed": "Сборка не прошла",
         "ci_fixed": "Сборка снова зелёная",
-        "died": f"Питомец умер: {facts.get('red_days', 5)} суток красной сборки",
+        "died": f"Питомец умер: красная сборка {duration(facts.get('red_minutes', 5 * 1440))}",
         "revived": "Питомец воскрес: сборку починили",
         "pr_overdue": f"{pr} долго ждёт ревью",
         "pr_reviewed": f"{pr} получил ревью",
@@ -82,7 +83,7 @@ def record(c: sqlite3.Connection, chat_id: int, effects: list[R.Effect], now: da
             facts = {**e.facts, **_context_facts(c, chat_id, e), "health": pet.health, "mood": pet.mood,
                      "person": _norm_login(e.person)}
             if pet.red_since:
-                facts.setdefault("red_days", R.full_days(pet.red_since, now))
+                facts.setdefault("red_minutes", int((now - pet.red_since).total_seconds() // 60))
             ttl = PRIORITY_TTL if e.priority else NORMAL_TTL
             c.execute(
                 "INSERT OR IGNORE INTO notification (chat_id, event_id, kind, dedupe_key, facts, priority,"
@@ -198,7 +199,7 @@ def resync_pet(c: sqlite3.Connection, chat_id: int, key: str, now: datetime) -> 
 
 
 def tick_team(c: sqlite3.Connection, chat_id: int, now: datetime, rules: R.Rules, notify: bool = True) -> None:
-    """Суточные ступени: здоровье, штрафы за PR, восстановление настроения, спячка."""
+    """Ступени красной сборки: здоровье, штрафы за PR, восстановление настроения, спячка."""
     repos = c.execute("SELECT last_push_at, connected_at FROM repo WHERE chat_id = ?", (chat_id,)).fetchall()
     if not repos:
         return
@@ -206,7 +207,10 @@ def tick_team(c: sqlite3.Connection, chat_id: int, now: datetime, rules: R.Rules
     prs = load_open_prs(c, chat_id)
     # Спячка считается не раньше подключения: старые правки — история, а не повод уснуть сразу.
     marks = [t for r in repos for t in (parse(r["last_push_at"]), parse(r["connected_at"])) if t is not None]
+    health = pet.health
     effects = R.tick(pet, prs, max(marks), now, rules)
+    if pet.health != health:  # новая ступень здоровья: подпись и аватар открытого инцидента перерисует IncidentService
+        c.execute("UPDATE incident SET rev = rev + 1 WHERE chat_id = ? AND status = 'open'", (chat_id,))
     for pr in prs:
         save_pr(c, chat_id, pr, now)
     save_pet(c, chat_id, pet, now)

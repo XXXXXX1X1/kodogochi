@@ -129,6 +129,8 @@ async def nudge_if_quiet(ctx, chat_id: int) -> bool:
     """Час без событий: короткая шаблонная реплика без ИИ, чтобы лента не выглядела мёртвой."""
     sim = ctx.sim.row(chat_id)
     now = ctx.clock.now()
+    if sim["phase"] == "broken" and sim["forgotten"]:
+        return False  # красная сборка и так держит ленту живой: питомец болеет и умирает
     if ctx.bot is None or now - parse(last_visible(ctx, chat_id, sim["started_at"], sim["last_nudge_at"])) < QUIET_AFTER:
         return False
     ctx.sim.update(chat_id, last_nudge_at=iso(now))  # отметка до отправки: реплика не повторится при сбое
