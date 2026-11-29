@@ -18,8 +18,10 @@
   <p><a class="btn" href="{{ done.install }}">Установить на kodogochi-demo</a></p>
   <p>Потом в демо-группе (бот там админ): <code>/demo {{ demo_code }}</code>. Код одноразовый, он же виден на этой странице.</p>
   {% else %}
-  <p>Пользователи подключают команды командой <code>/connect</code> в Telegram-группе.</p>
+  <p>Для демо-группы установите его на репозиторий <code>kodogochi-demo</code>. Остальные команды подключаются сами командой <code>/connect</code> в своей Telegram-группе.</p>
+  <p><a class="btn" href="{{ done.install }}">Установить на kodogochi-demo</a></p>
   {% endif %}
+  <p><a href="/admin">Вернуться в админку</a></p>
   {% elif not error %}
   {% for r in roles %}
   <div style="margin:14px 0">
