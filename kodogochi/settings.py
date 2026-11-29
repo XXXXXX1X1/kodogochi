@@ -18,6 +18,14 @@ def _read_secret_file(path: str) -> str | None:
     return text or None
 
 
+def _https_url(value: str, name: str) -> str | None:
+    if not value:
+        return None
+    if not value.startswith("https://"):
+        raise ValueError(f"{name} должен начинаться с https://")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     bot_token: str | None
@@ -33,6 +41,7 @@ class Settings:
     tick_seconds: float
     notify_seconds: float
     sim_seconds: float
+    demo_group_url: str | None
     config_dir: Path
 
     @property
@@ -71,5 +80,6 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         tick_seconds=float(env.get("TICK_SECONDS", "300")),
         notify_seconds=float(env.get("NOTIFY_SECONDS", "20")),
         sim_seconds=float(env.get("SIM_SECONDS", "600")),
+        demo_group_url=_https_url(env.get("DEMO_GROUP_URL", ""), "DEMO_GROUP_URL"),
         config_dir=Path(env.get("CONFIG_DIR", str(ROOT / "config"))),
     )

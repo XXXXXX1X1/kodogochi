@@ -1,26 +1,104 @@
+import json
+from dataclasses import replace
 from datetime import timedelta
+
+import pytest
 
 from kodogochi import engine
 from kodogochi.db import load_pet
 from kodogochi.db import migrate_chat
+from kodogochi.settings import load_settings
 
-from .conftest import CHAT, START, ci, make_chat, post_event, pr_event, review
+from .conftest import CHAT, START, ci, make_chat, post_event, pr_event, review, sha
 
 
 # ---------- страница и бейдж ----------
 
-def test_page_shows_state_journal_and_only_opted_in_helpers(client, ctx):
+def test_page_shows_state_journal_and_only_opted_in_fixers(client, ctx):
     with ctx.db.tx() as c:
         c.execute("INSERT INTO member VALUES (?, 1, 'bob', 'Боб', 1)", (CHAT,))
         c.execute("INSERT INTO member VALUES (?, 2, 'carol', 'Кэрол', 0)", (CHAT,))
     post_event(client, "workflow_run", ci("failure", 1))
-    post_event(client, "workflow_run", ci("success", 2, actor="carol"))
+    post_event(client, "workflow_run", ci("success", 2, author="bob", head_sha=sha(2)))
+    post_event(client, "workflow_run", ci("failure", 3))
+    post_event(client, "workflow_run", ci("success", 4, author="carol", head_sha=sha(4)))
     post_event(client, "pull_request", pr_event("opened"))
     post_event(client, "pull_request_review", review(reviewer="bob"))
     html = client.get("/p/slug1001").text
     assert "Бублик" in html and "Сборка не прошла" in html and "PR #7 получил ревью" in html
-    assert "Боб" in html and "Кэрол" not in html
-    assert "team/project" in html
+    assert "Боб" in html and "Кэрол" not in html and "участник команды" in html
+    assert "/static/pet/web/happy.webp" in html
+
+
+def test_page_incident_cards_open_and_resolved(client, ctx):
+    post_event(client, "workflow_run", ci("failure", 1, head_sha=sha(1)))
+    row = ctx.db.one("SELECT id FROM incident")
+    analysis = {"headline": "Тест считает скидку неверно", "where": "pricing.py:42", "why": "Убрали вычитание"}
+    with ctx.db.tx() as c:
+        c.execute("UPDATE incident SET analysis = ?, failed_step = 'Run tests', culprit_sha = ?, culprit_author = 'alice',"
+                  " culprit_subject = 'refactor: цена' WHERE id = ?", (json.dumps(analysis), sha(1), row["id"]))
+    ctx.clock.advance(minutes=40)
+    html = client.get("/p/slug1001").text
+    assert "Тест считает скидку неверно" in html and "pricing.py:42" in html and "шаг «Run tests»" in html
+    assert "refactor: цена" in html and "alice" in html and "идёт, 40 мин" in html
+    assert "/static/pet/web/sick.webp" in html and "Открытых инцидентов нет" not in html
+    post_event(client, "workflow_run", ci("success", 2, author="bob", head_sha=sha(2)))
+    html = client.get("/p/slug1001").text
+    assert "Починил: bob" in html and "Простой: 40 мин" in html and "починено" in html
+    assert "Открытых инцидентов нет" in html
+
+
+def test_page_rerun_is_not_credited_to_anyone(client):
+    post_event(client, "workflow_run", ci("failure", 1, head_sha=sha(1)))
+    post_event(client, "workflow_run", ci("success", 1, attempt=2, head_sha=sha(1), author="bob"))
+    html = client.get("/p/slug1001").text
+    assert "Перезапуск сборки помог" in html and "Пока никто не чинил" in html and "Починил:" not in html
+
+
+def test_page_lists_open_prs_without_review(client, ctx):
+    post_event(client, "pull_request", pr_event("opened", number=7))
+    ctx.clock.advance(hours=5)
+    html = client.get("/p/slug1001").text
+    assert "PR ждут ревью" in html and "/pull/7" in html and "ждёт 5 ч" in html
+    post_event(client, "pull_request_review", review(number=7))
+    assert "PR ждут ревью" not in client.get("/p/slug1001").text
+
+
+def test_private_repo_cards_hide_everything_but_timing(client, ctx):
+    make_chat(ctx, chat_id=-2002, installation_id=901, repo_id=77, private=True, name="secret")
+    with ctx.db.tx() as c:
+        c.execute("INSERT INTO incident (chat_id, repo_id, workflow_id, workflow_name, branch, status, opened_at,"
+                  " run_id, run_number, run_attempt, head_sha, analysis, failed_step, culprit_sha, culprit_author,"
+                  " fix_author) VALUES (-2002, 77, 1, 'Секретный CI', 'main', 'open', ?, 1, 1, 1, ?, ?, 'Deploy',"
+                  " ?, 'dave', 'erin')",
+                  (ctx.clock.now().isoformat(), sha(1), json.dumps({"headline": "Утечка ключа в config.py"}), sha(1)))
+        c.execute("INSERT INTO pull_request (repo_id, number, chat_id, author_login, title, opened_at, updated_at, state)"
+                  " VALUES (77, 5, -2002, 'frank', 'Секретная фича', ?, ?, 'open')",
+                  (ctx.clock.now().isoformat(),) * 2)
+    html = client.get("/p/slug2002").text
+    assert "Сборка упала в приватном репозитории" in html and "В приватных репозиториях: 1" in html
+    for leak in ("config.py", "Секретный CI", "Deploy", "dave", "erin", "frank", "Секретная фича", sha(1)[:7]):
+        assert leak not in html
+
+
+def test_landing_has_gallery_and_optional_demo_link(client, ctx):
+    page = client.get("/").text
+    assert "/static/pet/web/panic.webp" in page and "Посмотреть живую демо-группу" not in page
+    ctx.settings = replace(ctx.settings, demo_group_url="https://t.me/+demo")
+    page = client.get("/").text
+    assert 'href="https://t.me/+demo"' in page
+
+
+def test_static_pictures_are_served(client):
+    for name in ("happy", "dead", "thinking"):
+        r = client.get(f"/static/pet/web/{name}.webp")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
+
+
+def test_demo_group_url_must_be_https():
+    with pytest.raises(ValueError, match="DEMO_GROUP_URL"):
+        load_settings({"DEMO_GROUP_URL": "javascript:alert(1)"})
+    assert load_settings({}).demo_group_url is None
 
 
 def test_private_repo_hides_details(client, ctx):

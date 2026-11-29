@@ -1,26 +1,67 @@
 {% extends "base.html" %}
 {% block head %}
 <style>
-  .hero h1 { font-size:38px; } .lead { font-size:19px; }
-  .row { display:flex; flex-wrap:wrap; gap:14px; justify-content:center; margin:18px 0 6px; }
-  .row figure { margin:0; text-align:center; font-weight:700; font-size:14px; }
-  ol li { margin:6px 0; }
+  .hero { display:grid; grid-template-columns: 1fr 200px; gap:20px; align-items:center; }
+  .hero h1 { font-size:36px; } .lead { font-size:18px; margin:0 0 16px; }
+  .hero img { width:200px; height:200px; }
+  .actions { display:flex; flex-wrap:wrap; gap:10px; }
+  .gallery { display:grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap:14px; margin-top:14px; }
+  .gallery figure { margin:0; text-align:center; }
+  .gallery img { width:100%; max-width:150px; height:auto; aspect-ratio:1; }
+  .gallery b { display:block; font-size:15px; }
+  .gallery span { display:block; font-size:13px; color:var(--muted); line-height:1.3; }
+  ol li, ul.feat li { margin:6px 0; }
+  @media (max-width: 560px) {
+    .hero { grid-template-columns: 1fr; text-align:center; }
+    .hero img { margin:0 auto; order:-1; }
+    .actions { justify-content:center; }
+    .hero h1 { font-size:30px; }
+  }
 </style>
 {% endblock %}
 {% block body %}
 <section class="card hero">
-  <h1>Тамагочи, который болеет от ваших багов</h1>
-  <p class="lead">Почините сборку — он выздоровеет. Кодогочи живёт в Telegram-чате команды и следит за репозиторием GitHub:
-  упала сборка — заболел, PR третий день без ревью — грустит и зовёт команду. Не больше 5 сообщений в сутки и тишина ночью.</p>
-  <div class="row">{% for v, svg in pets.items() %}<figure>{{ svg }}<figcaption>{{ titles[v] }}</figcaption></figure>{% endfor %}</div>
+  <div>
+    <h1>Тамагочи, который болеет от ваших багов</h1>
+    <p class="lead">Кодогочи живёт в Telegram-чате команды и следит за репозиторием GitHub. Упала сборка: он заболел
+    и сам объясняет, что сломалось, где и какой коммит подозревает. Починили: он выздоровел и называет, кто и сколько простоял.</p>
+    <div class="actions">
+      {% if bot_username %}<a class="btn" href="https://t.me/{{ bot_username }}?startgroup=start">Завести своего</a>{% endif %}
+      {% if demo_url %}<a class="btn light" href="{{ demo_url }}">Посмотреть живую демо-группу</a>{% endif %}
+    </div>
+  </div>
+  <img src="/static/pet/web/happy.webp" width="384" height="384" alt="Кодогочи доволен: всё зелёное">
 </section>
+
+<section class="card">
+  <h2>Что он делает</h2>
+  <ul class="feat">
+    <li><b>Разбирает падение сборки.</b> Читает лог упавшего шага и свежие коммиты, пишет по-русски: что сломалось,
+    почему, что делать и как проверить. Если ИИ недоступен, даёт разбор по фактам и честно это отмечает.</li>
+    <li><b>Следит за PR.</b> Грустит, когда PR долго ждёт ревью, радуется проверке и слиянию, паникует от пуша в пятницу вечером.</li>
+    <li><b>Отвечает на вопросы.</b> <code>/ask</code> или ответ на его сообщение: про последние падения, дифф коммита, открытые PR.</li>
+    <li><b>Присылает сводку за сутки.</b> Сколько падений и починок, средний простой, кто чинил.</li>
+  </ul>
+  <p class="muted">Только читает репозиторий, ничего в нём не меняет. Приватный код без вашего согласия не уходит в ИИ.</p>
+</section>
+
 <section class="card">
   <h2>Как завести за 2 минуты</h2>
   <ol>
-    <li>Добавьте бота в чат команды{% if bot_username %} — <a href="https://t.me/{{ bot_username }}?startgroup=start">@{{ bot_username }}</a>{% endif %}.</li>
+    <li>Добавьте бота в чат команды{% if bot_username %}: <a href="https://t.me/{{ bot_username }}?startgroup=start">@{{ bot_username }}</a>{% endif %}.</li>
     <li>Администратор группы пишет <code>/connect</code> и нажимает кнопку.</li>
     <li>В GitHub выберите репозитории и нажмите <b>Install</b>. Ничего копировать не нужно.</li>
     <li>Участники пишут <code>/me логин-github</code>, чтобы питомец звал их по имени.</li>
   </ol>
+</section>
+
+<section class="card">
+  <h2>Настроения питомца</h2>
+  <div class="gallery">
+    {% for avatar, title, caption in gallery %}<figure>
+      <img src="/static/pet/web/{{ avatar }}.webp" width="384" height="384" loading="lazy" alt="Кодогочи: {{ title|lower }}">
+      <b>{{ title }}</b><span>{{ caption }}</span>
+    </figure>{% endfor %}
+  </div>
 </section>
 {% endblock %}

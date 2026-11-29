@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Кодогочи: питомец команды в Telegram, который болеет, когда падает сборка на GitHub, и сам объясняет, что сломалось.">
 <title>{% block title %}Кодогочи{% endblock %}</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐣</text></svg>">
 <style>
@@ -11,12 +12,14 @@
   body { margin:0; background:var(--paper); color:var(--ink);
          font: 16px/1.5 ui-rounded, "SF Pro Rounded", "Nunito", system-ui, -apple-system, "Segoe UI", sans-serif; }
   a { color: var(--accent); }
-  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  img { max-width:100%; height:auto; }
+  .wrap { overflow-wrap: break-word; max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
   header.top { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; }
   .logo { font-weight:800; font-size:20px; text-decoration:none; color:var(--ink); }
   .card { background:var(--card); border:2px solid var(--ink); border-radius:22px; padding:22px;
           box-shadow: 5px 5px 0 var(--ink); margin-bottom:22px; }
   .muted { color: var(--muted); }
+  .btn.light { background:#fff; color:var(--ink); border:2px solid var(--ink); }
   .btn { display:inline-block; background:var(--ink); color:#fff; text-decoration:none; border-radius:999px;
          padding:10px 18px; font-weight:700; }
   h1, h2 { line-height:1.2; margin:0 0 10px; }
