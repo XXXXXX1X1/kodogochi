@@ -159,7 +159,7 @@ def test_demo_profile_rules():
     demo = settings.demo_rules()
     assert (demo.review_wait_hours, demo.daily_notifications, demo.quiet) == (1, 40, False)
     assert demo.health_loss_per_day == settings.rules().health_loss_per_day
-    assert (settings.rules().red_step_minutes, demo.red_step_minutes) == (1440, 10)
+    assert (settings.rules().red_step_minutes, demo.red_step_minutes) == (1440, 7)
 
 
 def test_overdue_pr_notification_dropped_after_review(ctx):

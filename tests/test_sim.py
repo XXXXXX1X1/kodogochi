@@ -593,10 +593,10 @@ def test_run_tick_drives_simulator_nudge_and_healthz(client, ctx, gh, sim):
     assert len(quiet_nudges(ctx)) == 1  # выключенный симулятор молчит
 
 
-def test_forgotten_break_waits_55_minutes_and_persists(ctx, gh, sim):
+def test_forgotten_break_waits_45_minutes_and_persists(ctx, gh, sim):
     sim.rng = Rng(0.0, 0.1)  # поломка выпала, «забыли» выпало
     assert tick(ctx) == "break" and state(ctx)["forgotten"] == 1
-    ctx.clock.advance(minutes=54)
+    ctx.clock.advance(minutes=44)
     sim.rng = Rng(0.0)  # даже удачный бросок чинить не заставляет
     assert tick(ctx) is None and state(ctx)["phase"] == "broken"
     ctx.clock.advance(minutes=1)
