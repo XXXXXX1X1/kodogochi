@@ -26,7 +26,7 @@ from .sim_scenarios import PERSONAS, Edit, Library
 
 log = logging.getLogger("kodogochi.sim")
 
-BREAK_GAP = timedelta(minutes=30)      # между поломками
+BREAK_GAP = timedelta(minutes=60)      # между поломками: 20 в сутки ложатся на все 24 часа, без пустой ночи
 FIX_AFTER = timedelta(minutes=10)      # с этого момента чиним с вероятностью FIX_P
 FORCE_FIX_AFTER = timedelta(minutes=30)
 FORGOTTEN_P = 1 / 6                    # поломку «забыли»: демо-питомец успевает умереть
@@ -35,6 +35,7 @@ BREAK_P, FIX_P, CHORE_P = 0.8, 0.5, 0.5
 MAX_BREAKS_PER_DAY = 20
 MAX_ACTIONS_PER_DAY = 60
 PR_EVERY_TICKS = 6
+PR_MERGE_LAG = timedelta(minutes=20)   # после порога ревью: питомец успевает загрустить до слияния
 MAX_ERRORS = 3
 RATE_FLOOR = 200                       # остаток запросов GitHub, ниже которого ждём
 RATE_HOLD = timedelta(minutes=15)
@@ -296,7 +297,7 @@ class Sim:
             forced = age >= FORCE_FIX_AFTER
             return "fix" if forced or (age >= FIX_AFTER and self.rng.random() < FIX_P) else None
         review_wait = timedelta(hours=self.ctx.demo_rules.review_wait_hours)
-        if row["pr_number"] and now - parse(row["pr_opened_at"]) >= review_wait:
+        if row["pr_number"] and now - parse(row["pr_opened_at"]) >= review_wait + PR_MERGE_LAG:
             return "merge"
         last = parse(row["last_break_at"])
         if ((last is None or now - last >= BREAK_GAP) and row["breaks"] < MAX_BREAKS_PER_DAY

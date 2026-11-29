@@ -85,9 +85,9 @@ async def send_digest(ctx, chat) -> bool:
 
 
 async def send_due(ctx) -> None:
-    """Раз в сутки в 09:00 по часовому поясу чата, обычные чаты без демо-профиля; без событий молчим."""
+    """Раз в сутки в 09:00 по часовому поясу чата; без событий молчим."""
     now = ctx.clock.now()
-    for chat in ctx.db.all("SELECT * FROM chat WHERE status = 'active' AND demo = 0 AND delivery_blocked = 0"):
+    for chat in ctx.db.all("SELECT * FROM chat WHERE status = 'active' AND delivery_blocked = 0"):
         local = now.astimezone(ZoneInfo(chat["tz"]))
         today = local.date().isoformat()
         if chat["digest_date"] == today or not SEND_FROM <= local.time() < SEND_UNTIL:

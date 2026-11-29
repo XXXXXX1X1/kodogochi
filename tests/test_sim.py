@@ -208,8 +208,8 @@ def test_green_tick_breaks_only_with_probability_and_after_gap(ctx, gh, sim):
     assert len(gh.writes) == 1
 
 
-def test_no_new_break_within_30_minutes_of_the_last_one(ctx, gh, sim):
-    sim.update(DEMO, last_break_at=iso(ctx.clock.now() - timedelta(minutes=29)))
+def test_no_new_break_within_an_hour_of_the_last_one(ctx, gh, sim):
+    sim.update(DEMO, last_break_at=iso(ctx.clock.now() - timedelta(minutes=59)))
     sim.rng = Rng()  # разыгрывать поломку рано: первая же выпавшая монета ушла бы на безобидную правку
     assert tick(ctx) is None and gh.writes == []
     ctx.clock.advance(minutes=2)
@@ -246,7 +246,7 @@ def test_watchdog_fixes_after_30_minutes_whatever_the_dice_say(ctx, gh, sim):
     assert tick(ctx) == "fix"
 
 
-def test_pr_opens_every_sixth_tick_and_is_merged_after_review_wait(ctx, gh, sim):
+def test_pr_opens_every_sixth_tick_and_is_merged_after_review_wait_and_lag(ctx, gh, sim):
     for _ in range(5):
         assert tick(ctx) is None
         assert state(ctx)["pr_number"] is None
@@ -259,9 +259,9 @@ def test_pr_opens_every_sixth_tick_and_is_merged_after_review_wait(ctx, gh, sim)
     assert "вымышленный персонаж" in opened["body"] and spec.author in opened["body"]
     assert gh.writes[-1]["branch"] == row["pr_branch"]  # правка ушла в ветку PR, не в main
     assert ctx.db.one("SELECT name FROM sim_branch")["name"] == row["pr_branch"]
-    ctx.clock.advance(minutes=59)
+    ctx.clock.advance(minutes=79)
     assert tick(ctx) is None and gh.merged == []
-    ctx.clock.advance(minutes=1)  # review_wait демо-профиля: 1 час
+    ctx.clock.advance(minutes=1)  # review_wait демо-профиля 1 час + 20 минут, чтобы питомец успел загрустить
     assert tick(ctx) == "merge" and gh.merged == [101] and state(ctx)["pr_number"] is None
 
 

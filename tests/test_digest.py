@@ -94,17 +94,13 @@ def test_scheduled_digest_goes_once_a_day_inside_the_morning_window(ctx):
     assert len(ctx.bot.posted) == 2 and ctx.db.one("SELECT digest_date FROM chat")["digest_date"] == "2026-11-24"
 
 
-def test_digest_skips_quiet_days_demo_chats_and_late_hours(ctx):
+def test_digest_skips_quiet_days_and_late_hours(ctx):
     to_nine(ctx)
     run_due(ctx)  # событий нет
     assert ctx.bot.posted == {} and ctx.db.one("SELECT digest_date FROM chat")["digest_date"] == "2026-11-24"
     fill(ctx)
     with ctx.db.tx() as c:
-        c.execute("UPDATE chat SET digest_date = NULL, demo = 1")
-    run_due(ctx)
-    assert ctx.bot.posted == {}
-    with ctx.db.tx() as c:
-        c.execute("UPDATE chat SET demo = 0")
+        c.execute("UPDATE chat SET digest_date = NULL")
     ctx.clock.advance(hours=5)  # 14:00: окно утренней сводки закрыто
     run_due(ctx)
     assert ctx.bot.posted == {} and ctx.db.one("SELECT digest_date FROM chat")["digest_date"] is None
@@ -274,3 +270,13 @@ def make_chat_repo(ctx, repo_id):
         c.execute("INSERT INTO repo (github_repo_id, chat_id, installation_id, owner, name, private, default_branch,"
                   " connected_at) VALUES (?, ?, 900, 'team', ?, 0, 'main', ?)",
                   (repo_id, CHAT, f"extra{repo_id}", iso(START)))
+
+
+
+def test_demo_chat_gets_the_morning_digest_too(ctx):
+    to_nine(ctx)
+    fill(ctx)
+    with ctx.db.tx() as c:
+        c.execute("UPDATE chat SET digest_date = NULL, demo = 1")
+    run_due(ctx)
+    assert ctx.bot.posted
