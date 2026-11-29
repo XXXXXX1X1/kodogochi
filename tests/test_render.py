@@ -31,6 +31,17 @@ def test_open_caption_reads_like_an_explanation():
     assert "Проверить: <code>pytest tests/test_pricing.py</code>" in text and "Уверенность: высокая" in text
 
 
+def test_repeated_failure_header_shows_how_long_it_is_red():
+    header = R.open_card(view(attempts=4, minutes=185, health=55)).caption.split("\n")[0]
+    assert header == "🤒 <b>Бублик всё ещё болеет</b> · красная уже 3 ч 5 мин · попытка 4 · здоровье 55/100"
+    dead = R.open_card(view(attempts=2, minutes=60, dead=True, health=0)).caption.split("\n")[0]
+    assert "не с нами" in dead and "красная уже 1 ч" in dead
+
+
+def test_first_message_does_not_mix_pet_and_first_person():
+    assert "смотрю" not in R.thinking("Бублик") and "Бублик заболел" in R.thinking("Бублик")
+
+
 def test_low_confidence_is_said_plainly():
     text = R.open_card(view(analysis={**GOOD, "confidence": "low"})).caption
     assert "Возможно, причина в коммите" in text and "Уверенность: низкая, это догадка" in text

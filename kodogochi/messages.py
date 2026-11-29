@@ -51,10 +51,10 @@ def line(kind: str, f: dict, pet: str, who: Who, memorial_url: str) -> str:
                 f"пришла правка <code>{E(f['sha'])}</code>{by}. Давайте проверим, что всё работает.")
     if kind == "fell_asleep":
         where = ", ".join(E(r) for r in f.get("repos", [])) or "репозиториях"
-        return (f"😴 <b>{name} засыпает</b>: уже {f['days']} сут. в {where} нет новых правок. "
-                "Разбудите меня коммитом!")
+        return (f"😴 <b>{name} засыпает</b>: уже {f['days']} д. нет новых правок в {where}. "
+                "Разбудите его коммитом!")
     if kind == "died":
-        return (f"🪦 <b>Здесь покоится {name}.</b> Сборка была красной {f['red_days']} сут., и он не выдержал. "
+        return (f"🪦 <b>Здесь покоится {name}.</b> Сборка была красной {f['red_days']} д., и он не выдержал. "
                 f'Почините CI, и питомец вернётся. <a href="{E(memorial_url, quote=True)}">Страница памяти</a>')
     raise ValueError(f"нет текста для события {kind}")
 

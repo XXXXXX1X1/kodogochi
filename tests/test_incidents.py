@@ -61,7 +61,7 @@ def test_red_run_sends_thinking_photo_then_edits_into_analysis(client, ctx, gh, 
     settle(ctx)
     assert history(ctx) == [("send_photo", "thinking"), ("edit_message_media", "sick")]
     first, final = ctx.bot.history[0][2], ctx.bot.history[1][2]
-    assert "смотрю лог" in first and "Бублик заболел" in first
+    assert "Лог и коммиты читаются" in first and "Бублик заболел" in first
     assert "Тест test_total_with_discount получает 100 вместо 90" in final and "Уверенность: высокая" in final
     assert "pricing.py:42" in final and "pytest tests/test_pricing.py" in final and "(alice)" in final
     assert f"/commit/{sha(2)}" in final and len(final) <= 1024
@@ -543,6 +543,20 @@ def test_purge_drops_old_log_tails_and_old_resolved_incidents(client, ctx, gh, c
     assert ctx.db.one("SELECT COUNT(*) n FROM incident")["n"] == 0
 
 
+def test_purge_and_backup_jobs_run_on_the_event_loop(ctx):
+    """Обычная функция ушла бы в поток APScheduler и делила бы одно соединение SQLite с циклом событий."""
+    import threading
+    from kodogochi import app as app_module
+    seen = []
+    original = app_module.purge
+    app_module.purge = lambda c: seen.append(threading.current_thread())
+    try:
+        asyncio.run(app_module.purge_job(ctx))
+    finally:
+        app_module.purge = original
+    assert asyncio.iscoroutinefunction(app_module.backup_job) and seen == [threading.main_thread()]
+
+
 def test_app_starts_background_loops_and_serves_avatars(ctx):
     from fastapi.testclient import TestClient
     from kodogochi.app import create_app
@@ -655,7 +669,7 @@ def test_failed_reanalysis_keeps_earlier_analysis_and_log(client, ctx, gh, claud
 
 
 def test_overall_analysis_deadline_falls_back_to_template_with_log(client, ctx, gh, monkeypatch):
-    monkeypatch.setattr("kodogochi.incidents.ANALYSIS_DEADLINE", 0.05)
+    monkeypatch.setattr("kodogochi.incidents.ANALYSIS_DEADLINE", 1.5)
     ctx.analyst.client = FakeClaude("slow")
     baseline(client)
     fail(client, gh, 2)

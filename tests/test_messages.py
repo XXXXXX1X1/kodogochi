@@ -85,7 +85,7 @@ def test_sleep_message_says_for_how_long_and_where(ctx):
     deliver(ctx)
     (_, text), = ctx.sender.sent
     assert ctx.sender.avatars == ["sleeping"]
-    assert "Бублик засыпает" in text and "уже 7 сут. в team/project нет новых правок" in text
+    assert "Бублик засыпает" in text and "уже 7 д. нет новых правок в team/project" in text
 
 
 def test_death_message_links_memorial_and_uses_dead_avatar(client, ctx):
@@ -94,7 +94,7 @@ def test_death_message_links_memorial_and_uses_dead_avatar(client, ctx):
     tick(ctx)
     deliver(ctx)
     text = ctx.sender.sent[-1][1]
-    assert ctx.sender.avatars[-1] == "dead" and "Здесь покоится Бублик" in text and "5 сут." in text
+    assert ctx.sender.avatars[-1] == "dead" and "Здесь покоится Бублик" in text and "5 д." in text
     assert 'href="https://pet.test/p/slug1001"' in text
 
 

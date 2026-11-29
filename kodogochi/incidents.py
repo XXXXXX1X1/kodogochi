@@ -131,9 +131,8 @@ class IncidentService:
         compare = f"{base_url}/compare/{facts['base_sha']}...{row['head_sha']}" if facts.get("base_sha") else None
         culprit = self._ref(chat_id, repo, row["culprit_sha"], row["culprit_author"], row["culprit_subject"])
         fixing = row["fixing_by"].split("|", 1)[1] if row["fixing_by"] else None
-        minutes = 0
-        if row["resolved_at"]:
-            minutes = int((parse(row["resolved_at"]) - parse(row["opened_at"])).total_seconds() // 60)
+        end = parse(row["resolved_at"]) if row["resolved_at"] else self.ctx.clock.now()
+        minutes = int((end - parse(row["opened_at"])).total_seconds() // 60)
         still_red = self.ctx.db.one("SELECT COUNT(*) n FROM incident WHERE chat_id = ? AND status = 'open'"
                                     " AND flaky = 0 AND id != ?", chat_id, row["id"])["n"]
         return render.View(

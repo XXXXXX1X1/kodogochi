@@ -233,6 +233,7 @@ def test_help_lists_every_menu_command_and_menu_has_three_scopes(ctx):
                                                      "BotCommandScopeAllPrivateChats"]
     members, admins = ctx.bot.menus[0][0], ctx.bot.menus[1][0]
     assert {"pet", "ask", "help"} <= set(members) and not {"connect", "digest"} & set(members)
+    assert {"break", "fix"} <= set(members)
     assert set(members) < set(admins) and {"connect", "digest", "deep", "name", "tz", "disable"} <= set(admins)
 
 

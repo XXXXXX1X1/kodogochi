@@ -109,7 +109,7 @@ def duration(minutes: int) -> str:
 
 
 def thinking(pet: str) -> str:
-    return f"🤒 <b>{E(pet)} заболел</b>, смотрю лог..."
+    return f"🤒 <b>{E(pet)} заболел</b>. Лог и коммиты читаются, разбор через минуту."
 
 
 def unplugged(pet: str, repo: str) -> str:
@@ -117,11 +117,11 @@ def unplugged(pet: str, repo: str) -> str:
 
 
 def _header(v: View) -> str:
+    red = f"красная уже {duration(v.minutes)} · попытка {v.attempts}"
     if v.dead:
-        return f"🪦 <b>{E(v.pet)} не с нами</b>, а сборка опять упала" + (f" · попытка {v.attempts}"
-                                                                         if v.attempts > 1 else "")
+        return f"🪦 <b>{E(v.pet)} не с нами</b>, а сборка опять упала" + (f" · {red}" if v.attempts > 1 else "")
     if v.attempts > 1:
-        return f"🤒 <b>{E(v.pet)} всё ещё болеет</b> · попытка {v.attempts} · здоровье {v.health}/100"
+        return f"🤒 <b>{E(v.pet)} всё ещё болеет</b> · {red} · здоровье {v.health}/100"
     return f"🤒 <b>{E(v.pet)} заболел</b> · здоровье {v.health}/100"
 
 

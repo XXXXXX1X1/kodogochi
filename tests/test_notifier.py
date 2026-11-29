@@ -43,7 +43,7 @@ def test_pending_events_merge_into_one_message(ctx):
     run(ctx)
     assert len(ctx.sender.sent) == 1 and statuses(ctx) == ["sent", "sent"]
     text = ctx.sender.sent[0][1]
-    assert "в пятницу вечером (19:05)" in text and "от bob" in text and "уже 7 сут. в team/project" in text
+    assert "в пятницу вечером (19:05)" in text and "от bob" in text and "уже 7 д. нет новых правок в team/project" in text
     assert ctx.sender.avatars == ["panic"]  # самое важное событие пачки выбирает картинку
     assert quota(ctx) == 1
 
