@@ -119,7 +119,7 @@ class DemoRepo:
 
     async def merge(self, number: int) -> None:
         await self.api.request("PUT", f"{self.base}/pulls/{number}/merge", self.token,
-                               json={"merge_method": "squash"})
+                               json={"merge_method": "rebase"})  # rebase сохраняет автора-персонажа у коммита
 
 
 class Sim:

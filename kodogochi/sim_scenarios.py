@@ -21,6 +21,11 @@ def author_line(persona: str) -> str:
     return f"Автор: {persona}, вымышленный персонаж демо-команды."
 
 
+def reviewer_for(persona: str) -> str:
+    """Кто из демо-команды «принимает» PR персонажа: всегда другой и всегда один и тот же."""
+    return next(p for p in PERSONAS if p != persona)
+
+
 def persona_of(pr_body: str) -> str | None:
     """Персонаж из тела PR симулятора; у PR настоящих команд такой строки нет."""
     m = AUTHOR_RE.search(pr_body)

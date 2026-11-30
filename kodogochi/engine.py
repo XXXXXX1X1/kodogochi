@@ -14,7 +14,7 @@ from . import incident_db
 from . import rules as R
 from .clock import iso, parse
 from .render import duration
-from .sim_scenarios import persona_of
+from .sim_scenarios import PERSONAS, persona_of, reviewer_for
 from .db import (load_chat_flows, load_flow, load_open_prs, load_pet, load_pr, save_flow, save_pet,
                  save_pr)
 
@@ -40,6 +40,8 @@ def label(kind: str, facts: dict, private: bool) -> str:
 
 
 def _norm_login(login: str | None) -> str | None:
+    if login in PERSONAS:  # имя персонажа демо-команды, не логин GitHub: регистр сохраняем
+        return login
     return login.lower() if login else None
 
 
@@ -128,14 +130,18 @@ def process_event(c: sqlite3.Connection, chat: sqlite3.Row, repo: sqlite3.Row, e
                                    revived=any(e.kind == "revived" for e in effects), now=now)
 
     elif kind == "pr":
-        pr = load_pr(c, repo_id, ev["number"]) or R.PR(repo_id, ev["number"], ev["author"], ev["created_at"])
+        # PR симулятора открывает и сливает бот приложения: в демо называем персонажей, а не бота
+        persona = persona_of(ev["body"]) if chat["demo"] else None
+        merger = reviewer_for(persona) if persona and (ev["merger"] or "").endswith("[bot]") else ev["merger"]
+        pr = load_pr(c, repo_id, ev["number"]) or R.PR(repo_id, ev["number"], persona or ev["author"],
+                                                       ev["created_at"])
+        pr.author = persona or pr.author
         pr.title = ev["title"] or pr.title
         if ev["action"] == "closed":
-            effects = R.apply_pr_closed(pet, pr, ev["merged"], ev["merger"], now, rules)
+            effects = R.apply_pr_closed(pet, pr, ev["merged"], merger, now, rules)
         else:
             R.pr_open_event(pr, ev["action"], ev["draft"], now)
-            persona = persona_of(ev["body"]) if chat["demo"] and ev["action"] == "opened" and not ev["draft"] else None
-            if persona:  # PR настоящих команд молчат: объявляем только PR симулятора
+            if persona and ev["action"] == "opened" and not ev["draft"]:  # PR настоящих команд молчат
                 effects = [R.Effect("pr_opened", f"pr_opened:{repo_id}:{ev['number']}",
                                     facts={"pr_number": ev["number"], "persona": persona})]
         save_pr(c, chat_id, pr, now)

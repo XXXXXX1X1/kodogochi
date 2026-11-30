@@ -156,3 +156,18 @@ def test_pr_opening_is_silent_in_normal_chats_and_for_real_authors(client, ctx):
     make_demo(ctx)
     open_pr(client, number=12)           # PR настоящей команды: в теле нет строки симулятора
     assert ctx.sender.sent == []
+
+
+def test_demo_pr_names_personas_not_the_app_bot(client, ctx):
+    make_demo(ctx)
+    open_sim_pr(client, "Аня Смирнова")
+    assert ctx.db.one("SELECT author_login FROM pull_request WHERE number = 9")["author_login"] == "Аня Смирнова"
+    with ctx.db.tx() as c:  # PR уже просрочен: о слиянии питомец сообщает
+        c.execute("UPDATE pull_request SET last_penalty_day = 1 WHERE number = 9")
+    event = pr_event("closed", number=9, author="kodogochi-demo-bot[bot]", merged=True,
+                     merger="kodogochi-demo-bot[bot]")
+    event["pull_request"]["body"] = "Добавляет страницу.\n\nАвтор: Аня Смирнова, вымышленный персонаж демо-команды."
+    post_event(client, "pull_request", event)
+    deliver(ctx)
+    _, text = ctx.sender.sent[-1]
+    assert "Принял Петя Волков." in text and "[bot]" not in text
